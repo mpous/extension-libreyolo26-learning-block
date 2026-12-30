@@ -150,5 +150,6 @@ def _empty_message(task: str, split: str, st: dict) -> str:
     if task == "segment" and st.get("images_skipped"):
         return (f"No {split} image has a polygon for every box ({st['images_skipped']} skipped). "
                 "Segmentation needs the polygons baked into the block: label the samples with "
-                "polygons (ly26_v1 metadata), run scripts/export_labels.py and push the block again.")
+                "polygons (ly26_v1 metadata), run scripts/export_labels.py and push the block again. "
+                "To train on the boxes alone, set Task to Detection.")
     return f"The {split} split has no images."

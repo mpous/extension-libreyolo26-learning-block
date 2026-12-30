@@ -68,6 +68,12 @@ def log(msg):
     print(msg, flush=True)
 
 
+def fail(msg):
+    """A problem with the project's data or the block's settings: one clear line, no traceback."""
+    log(f"ERROR: {msg}")
+    sys.exit(1)
+
+
 class _OutOfTime(Exception):
     pass
 
@@ -105,13 +111,19 @@ def main(argv=None):
 
     # ---- data ----------------------------------------------------------------------
     n_hint = len(info.get("classes") or []) or None
-    train = D.load_split(args.data_directory, "train", classify, n_hint)
-    val = D.load_split(args.data_directory, "test", classify, n_hint) \
-        if D.has_split(args.data_directory, "test") else None
-    H, W, C = D.check_input(train.x, classify)
+    try:
+        train = D.load_split(args.data_directory, "train", classify, n_hint)
+        val = D.load_split(args.data_directory, "test", classify, n_hint) \
+            if D.has_split(args.data_directory, "test") else None
+        H, W, C = D.check_input(train.x, classify)
+    except ValueError as ex:
+        fail(str(ex))
     names = D.class_names(info, D.n_classes_in([s for s in (train, val) if s]))
     log(f"LibreYOLO26{args.model_size} {task}: input {W}x{H}x{C}, {len(names)} classes {names}, "
         f"{len(train.x)} train / {len(val.x) if val else 0} validation images")
+    if not classify and min(H, W) < 160:
+        log(f"WARNING: a {W}x{H} input leaves a {W // 32}x{H // 32} grid at stride 32, so small objects get "
+            "lost. Set the image block to 320x320 (or 640x640 for small objects).")
 
     docs, kpt_shape, flip_idx = {}, None, None
     if task in ("segment", "pose", "obb"):
@@ -119,6 +131,11 @@ def main(argv=None):
         docs, problems = L.read_label_files(files)
         log(f"ly26_v1 labels: {len(docs)} samples from {len(files)} file(s)"
             + (f", {len(problems)} unreadable line(s): {problems[:5]}" if problems else ""))
+        if not docs and task == "segment":
+            fail("Instance segmentation needs polygons, and none are built into the block "
+                 "(labels/*.jsonl), so this project's boxes can't train it. To train on the boxes, set "
+                 "Task to Detection. To train masks, add polygons (scripts/upload_yolo_dataset.py --task seg), "
+                 "run scripts/export_labels.py and push the block again.")
         if not docs:
             what = {"segment": "polygons", "pose": "keypoints", "obb": "rotated boxes"}[task]
             log(f"WARNING: no {what} built into the block (labels/*.jsonl). Run scripts/export_labels.py "
@@ -129,7 +146,10 @@ def main(argv=None):
             log(f"keypoints: kpt_shape {kpt_shape}, flip_idx {flip_idx}")
 
     work = Path(args.work_dir or tempfile.mkdtemp(prefix="ly26_")).resolve()
-    prep = DS.prepare(str(work / "dataset"), task, train, val, names, docs, kpt_shape, flip_idx)
+    try:
+        prep = DS.prepare(str(work / "dataset"), task, train, val, names, docs, kpt_shape, flip_idx)
+    except ValueError as ex:
+        fail(str(ex))
     log(f"dataset: {prep.n_train} train / {prep.n_val} val images"
         + (" (validation held out from training: Studio sent no validation split)" if prep.val_from_train else ""))
     for split, st in prep.stats.items():
