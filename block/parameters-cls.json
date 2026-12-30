@@ -7,7 +7,7 @@
         "operatesOn": "image",
         "imageInputScaling": "0..1",
         "indRequiresGpu": true,
-        "repositoryUrl": "https://github.com/LibreYOLO/libreyolo26"
+        "repositoryUrl": "https://github.com/mpous/extension-libreyolo26-learning-block"
     },
     "parameters": [
         {

@@ -24,7 +24,7 @@ for v in "${variants[@]}"; do
     stage="$BLOCK/.push/$v"
     rm -rf "$stage"
     mkdir -p "$stage/ly26_ei" "$stage/scripts" "$stage/labels"
-    cp "$BLOCK"/{Dockerfile,.dockerignore,train.py,requirements.txt,requirements_convert.txt,requirements_torch_2.13.0_cuda.txt} "$stage/"
+    cp "$BLOCK"/{Dockerfile,.dockerignore,train.py,requirements.txt,requirements_convert.txt,requirements_libreyolo.txt,requirements_torch_2.13.0_cuda.txt} "$stage/"
     cp "$BLOCK"/ly26_ei/*.py "$stage/ly26_ei/"
     cp "$BLOCK/scripts/fetch_weights.py" "$stage/scripts/"
     touch "$stage/labels/.gitkeep"
