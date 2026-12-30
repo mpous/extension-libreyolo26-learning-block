@@ -1,0 +1,161 @@
+<!doctype html>
+<!--
+  Source of docs/cover.png (1280 x 640, the GitHub social preview size).
+  Needs, next to this file: logo.png (edge-impulse-qualcomm-primary-white-text.png from the
+  Edge Impulse brand kit, unaltered) and fonts/Montserrat-{Medium,SemiBold,Bold,ExtraBold}.ttf.
+  Render:
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --hide-scrollbars \
+      --window-size=1280,640 --force-device-scale-factor=1 --screenshot=cover.png cover.html
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LibreYOLO26 for Edge Impulse</title>
+<style>
+  @font-face { font-family: Montserrat; font-weight: 500; src: url(fonts/Montserrat-Medium.ttf); }
+  @font-face { font-family: Montserrat; font-weight: 600; src: url(fonts/Montserrat-SemiBold.ttf); }
+  @font-face { font-family: Montserrat; font-weight: 700; src: url(fonts/Montserrat-Bold.ttf); }
+  @font-face { font-family: Montserrat; font-weight: 800; src: url(fonts/Montserrat-ExtraBold.ttf); }
+
+  :root {
+    --deep-blue: #2F348F; --midnight: #32325D; --slate-blue: #3B47C2;
+    --lavender-mist: #E7E7F6; --white: #FFFFFF;
+    --turquoise: #39BFCE; --lime: #A3D008; --goldenrod: #FEBA06; --coral: #F8562C;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1280px; height: 640px; overflow: hidden; }
+  body {
+    position: relative;
+    font-family: Montserrat, Arial, sans-serif;
+    color: var(--white);
+    background-color: var(--deep-blue);
+    background-image: radial-gradient(rgba(231, 231, 246, 0.10) 1.5px, transparent 1.5px);
+    background-size: 24px 24px;
+  }
+
+  .text { position: absolute; left: 64px; top: 96px; width: 700px; }
+  .eyebrow {
+    font-weight: 700; font-size: 18px; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--turquoise);
+  }
+  h1 { margin-top: 20px; font-weight: 800; font-size: 72px; line-height: 1.08; white-space: nowrap; letter-spacing: -0.01em; }
+  h1 span { display: block; }
+  .sub { width: 620px;
+    margin-top: 26px; font-weight: 500; font-size: 24px; line-height: 1.45; color: var(--lavender-mist);
+  }
+  .pipeline { position: absolute; left: 64px; bottom: 64px; display: flex; align-items: center; gap: 12px; }
+  .chip {
+    font-weight: 700; font-size: 18px; padding: 9px 16px; border-radius: 999px;
+    border: 2px solid var(--turquoise); color: var(--white); background: var(--midnight);
+  }
+  .chip.int8 { border-color: var(--lime); }
+  .arrow { font-weight: 700; font-size: 22px; color: var(--turquoise); }
+
+  .tiles {
+    position: absolute; right: 64px; top: 64px;
+    display: grid; grid-template-columns: repeat(2, 196px); grid-auto-rows: 128px; gap: 16px;
+  }
+  .tile {
+    position: relative; border-radius: 12px; background: var(--midnight);
+    border: 2px solid var(--slate-blue); overflow: hidden;
+  }
+  .tile svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  .tile .label {
+    position: absolute; left: 12px; bottom: 9px;
+    font-weight: 700; font-size: 17px; color: var(--white);
+  }
+
+  .logo { position: absolute; right: 46px; bottom: 41px; width: 300px; }
+</style>
+</head>
+<body>
+  <div class="text">
+    <div class="eyebrow">Custom learning block + Studio extension</div>
+    <h1><span>LibreYOLO26</span><span>for Edge Impulse</span></h1>
+    <p class="sub">Fine-tune detection, segmentation, pose, OBB or classification
+      at size n, s or m, from COCO or Objects365 weights, on a GPU.</p>
+  </div>
+
+  <div class="pipeline">
+    <span class="chip">PyTorch</span><span class="arrow">→</span>
+    <span class="chip">ONNX</span><span class="arrow">→</span>
+    <span class="chip">LiteRT float32</span>
+    <span class="chip int8">int8</span>
+  </div>
+
+  <div class="tiles">
+    <!-- det: two objects with boxes -->
+    <div class="tile">
+      <svg viewBox="0 0 196 128">
+        <circle cx="62" cy="52" r="22" fill="#E7E7F6" fill-opacity="0.22"/>
+        <rect x="112" y="30" width="44" height="50" rx="6" fill="#E7E7F6" fill-opacity="0.22"/>
+        <rect x="36" y="26" width="52" height="52" fill="none" stroke="#F8562C" stroke-width="3"/>
+        <rect x="36" y="15" width="30" height="11" fill="#F8562C"/>
+        <rect x="106" y="24" width="56" height="62" fill="none" stroke="#39BFCE" stroke-width="3"/>
+        <rect x="106" y="13" width="30" height="11" fill="#39BFCE"/>
+      </svg>
+      <div class="label">det</div>
+    </div>
+    <!-- seg: object with a mask -->
+    <div class="tile">
+      <svg viewBox="0 0 196 128">
+        <path d="M58 82 C40 70 44 38 66 30 C82 24 92 36 108 30 C132 22 154 40 148 62 C144 80 124 86 104 82 C88 79 74 92 58 82 Z"
+              fill="#39BFCE" fill-opacity="0.45" stroke="#39BFCE" stroke-width="3" stroke-linejoin="round"/>
+      </svg>
+      <div class="label">seg</div>
+    </div>
+    <!-- pose: keypoint skeleton -->
+    <div class="tile">
+      <svg viewBox="0 0 196 128">
+        <g stroke="#A3D008" stroke-width="3" stroke-linecap="round" fill="none">
+          <path d="M98 34 L98 66"/>
+          <path d="M80 44 L116 44"/>
+          <path d="M80 44 L68 62 M116 44 L130 60"/>
+          <path d="M98 66 L84 92 M98 66 L114 92"/>
+        </g>
+        <g fill="#FEBA06">
+          <circle cx="98" cy="22" r="8"/>
+          <circle cx="80" cy="44" r="4.5"/><circle cx="116" cy="44" r="4.5"/>
+          <circle cx="68" cy="62" r="4.5"/><circle cx="130" cy="60" r="4.5"/>
+          <circle cx="98" cy="66" r="4.5"/>
+          <circle cx="84" cy="92" r="4.5"/><circle cx="114" cy="92" r="4.5"/>
+        </g>
+      </svg>
+      <div class="label">pose</div>
+    </div>
+    <!-- obb: rotated object with a rotated box -->
+    <div class="tile">
+      <svg viewBox="0 0 196 128">
+        <g transform="rotate(-24 104 56)">
+          <rect x="66" y="40" width="76" height="32" rx="8" fill="#E7E7F6" fill-opacity="0.22"/>
+          <rect x="58" y="33" width="92" height="46" fill="none" stroke="#FEBA06" stroke-width="3"/>
+        </g>
+      </svg>
+      <div class="label">OBB</div>
+    </div>
+    <!-- cls: image with a class score bar -->
+    <div class="tile">
+      <svg viewBox="0 0 196 128">
+        <rect x="40" y="18" width="62" height="62" rx="6" fill="#E7E7F6" fill-opacity="0.22"/>
+        <path d="M46 72 L64 50 L76 62 L84 54 L96 72 Z" fill="#E7E7F6" fill-opacity="0.45"/>
+        <circle cx="86" cy="32" r="6" fill="#E7E7F6" fill-opacity="0.45"/>
+        <rect x="114" y="28" width="52" height="9" rx="4.5" fill="#39BFCE"/>
+        <rect x="114" y="46" width="18" height="9" rx="4.5" fill="#E7E7F6" fill-opacity="0.35"/>
+        <rect x="114" y="64" width="9" height="9" rx="4.5" fill="#E7E7F6" fill-opacity="0.35"/>
+      </svg>
+      <div class="label">cls</div>
+    </div>
+    <!-- sizes -->
+    <div class="tile">
+      <svg viewBox="0 0 196 128">
+        <rect x="58" y="62" width="20" height="24" rx="4" fill="#39BFCE"/>
+        <rect x="88" y="44" width="20" height="42" rx="4" fill="#A3D008"/>
+        <rect x="118" y="20" width="20" height="66" rx="4" fill="#FEBA06"/>
+      </svg>
+      <div class="label">n / s / m</div>
+    </div>
+  </div>
+
+  <img class="logo" src="logo.png" alt="Edge Impulse, a Qualcomm company">
+</body>
+</html>

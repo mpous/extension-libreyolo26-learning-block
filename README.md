@@ -1,5 +1,7 @@
 # LibreYOLO26 for Edge Impulse
 
+![LibreYOLO26 for Edge Impulse: tiles for the det, seg, pose, OBB and cls tasks and the n, s and m sizes, the PyTorch to ONNX to LiteRT int8 pipeline, and the Edge Impulse logo](docs/cover.png)
+
 A GPU custom learning block that fine-tunes [LibreYOLO26](https://github.com/LibreYOLO/libreyolo26)
 (libreyolo 1.10.0) for **detection, segmentation, pose, OBB or classification**, at size
 **n, s or m**, from **COCO, Objects365, the task's own weights or random**. It exports to ONNX,
