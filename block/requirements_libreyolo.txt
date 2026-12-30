@@ -1,0 +1,2 @@
+# Installed with --no-deps (see requirements.txt).
+libreyolo==1.10.0

@@ -167,6 +167,9 @@ def main(argv=None):
     device = "0" if torch.cuda.is_available() else "cpu"
     if device == "cpu":
         log("WARNING: no GPU, training on the CPU")
+    else:
+        log(f"GPU: {torch.cuda.get_device_name(0)}, torch {torch.__version__}, CUDA {torch.version.cuda}, "
+            f"cuDNN {torch.backends.cudnn.version()}")
     model = LibreYOLO26(None, size=args.model_size, task=task, nb_classes=len(names), device="cpu")
 
     n_check = min(30, prep.n_val)
@@ -264,6 +267,7 @@ def convert(onnx_path: Path, task: str, f32: Path, int8: Path | None, work: Path
     env = dict(os.environ)
     extra = os.environ.get("LY26_CONVERT_PYTHONPATH", "")
     env["PYTHONPATH"] = os.pathsep.join(p for p in (extra, BLOCK_DIR) if p)
+    env["CUDA_VISIBLE_DEVICES"] = ""  # the conversion runs on the CPU; keep TensorFlow off the GPU
     python = os.environ.get("LY26_CONVERT_PYTHON", sys.executable)
     report_path = work / "conversion.json"
     cmd = [python, "-m", "ly26_ei.convert", "--onnx", str(onnx_path), "--task", task, "--f32", str(f32),

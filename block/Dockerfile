@@ -10,9 +10,16 @@ COPY requirements_torch_2.13.0_cuda.txt ./
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip3 install --break-system-packages --no-deps -r requirements_torch_2.13.0_cuda.txt
 
-COPY requirements.txt ./
+# libreyolo's dependencies, then libreyolo with --no-deps, so pip doesn't add the CUDA wheels
+# the torch pins leave out (see requirements.txt). The check fails the build if one got in:
+# torch must use the base image's cuDNN, cuBLAS and friends, and only those.
+COPY requirements.txt requirements_libreyolo.txt ./
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip3 install --break-system-packages -r requirements.txt
+    pip3 install --break-system-packages -r requirements.txt && \
+    pip3 install --break-system-packages --no-deps -r requirements_libreyolo.txt
+RUN if pip3 list 2>/dev/null | grep -i -E '^nvidia-(cudnn|cublas|cufft|curand|cusolver|cusparse|nvjitlink|cuda-nvrtc|cuda-runtime)-cu12 '; then \
+        echo "CUDA library wheels above duplicate the base image's libraries; install their dependent with --no-deps" && exit 1; \
+    fi
 
 # onnx2tf + TensorFlow pin other numpy / onnx / opencv versions than libreyolo, so they get
 # their own directory. train.py runs the conversion as a separate process with this on

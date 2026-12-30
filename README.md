@@ -114,6 +114,7 @@ backbone benefits from the extra supervision. The model with every output is
 ```bash
 cd block
 pip install -r requirements_torch_2.13.0_cuda.txt --no-deps && pip install -r requirements.txt
+pip install -r requirements_libreyolo.txt --no-deps   # --no-deps keeps pip from adding CUDA wheels
 pip install --target /opt/convert -r requirements_convert.txt
 python3 scripts/fetch_weights.py weights
 # data/: X_split_train.npy, Y_split_train.npy (+ test) as Studio exports them,
