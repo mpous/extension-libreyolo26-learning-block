@@ -1,0 +1,106 @@
+{
+    "version": 1,
+    "type": "machine-learning",
+    "info": {
+        "name": "LibreYOLO26 (detection, segmentation, pose, OBB)",
+        "description": "LibreYOLO26 n / s / m, fine-tuned from COCO, Objects365 or the task's own weights. Studio deploys the boxes; masks, keypoints and angles are in the full ONNX model in the block's custom data. Segmentation, pose and OBB train on the labels exported into the block (scripts/export_labels.py).",
+        "operatesOn": "object_detection",
+        "objectDetectionLastLayer": "yolov11",
+        "imageInputScaling": "0..1",
+        "indRequiresGpu": true,
+        "repositoryUrl": "https://github.com/LibreYOLO/libreyolo26"
+    },
+    "parameters": [
+        {
+            "name": "Task",
+            "value": "det",
+            "type": "select",
+            "valid": [
+                { "label": "Detection", "value": "det" },
+                { "label": "Instance segmentation", "value": "seg" },
+                { "label": "Pose (keypoints)", "value": "pose" },
+                { "label": "Oriented boxes (OBB)", "value": "obb" }
+            ],
+            "help": "What the model learns. Segmentation needs a polygon for every box, pose needs keypoints and OBB uses rotated boxes where there are some; all three come from the labels baked into the block. Studio scores and deploys the boxes of every task.",
+            "param": "task"
+        },
+        {
+            "name": "Model size",
+            "value": "n",
+            "type": "select",
+            "valid": [
+                { "label": "n (3.4M parameters; seg 3.6M, pose 4.5M, OBB 3.5M)", "value": "n" },
+                { "label": "s (9.2M parameters; seg 9.8M, pose 11.9M, OBB 9.5M)", "value": "s" },
+                { "label": "m (12.4M parameters; seg 13.5M, pose 17.0M, OBB 12.8M)", "value": "m" }
+            ],
+            "help": "Larger models are more accurate and slower, and need more RAM and flash on the device.",
+            "param": "model-size"
+        },
+        {
+            "name": "Pretrained weights",
+            "value": "task",
+            "type": "select",
+            "valid": [
+                { "label": "The task's own (detection / segmentation / pose: COCO; OBB: DOTA)", "value": "task" },
+                { "label": "COCO detector", "value": "coco" },
+                { "label": "Objects365 detector (365 classes)", "value": "obj365" },
+                { "label": "None (random initialization)", "value": "none" }
+            ],
+            "help": "Every choice is Apache-2.0 and part of the block image. The detectors give the backbone and box head to every task; Objects365 has seen more kinds of objects than COCO. Random initialization needs a large dataset and many cycles.",
+            "param": "weights"
+        },
+        {
+            "name": "Number of training cycles",
+            "value": "60",
+            "type": "int",
+            "help": "Epochs. Training stops earlier, keeping the best epoch so far, if the project's time limit would be exceeded.",
+            "param": "epochs"
+        },
+        {
+            "name": "Batch size",
+            "value": "16",
+            "type": "int",
+            "help": "Images per step. Lower it if training runs out of GPU memory (size m, large inputs).",
+            "param": "batch-size"
+        },
+        {
+            "name": "Learning rate",
+            "value": "0",
+            "type": "float",
+            "help": "Peak learning rate. 0 uses LibreYOLO's default for the task.",
+            "param": "learning-rate"
+        },
+        {
+            "name": "Early stopping patience",
+            "value": "0",
+            "type": "int",
+            "help": "Stop after this many cycles without a better validation mAP. 0 trains for every cycle.",
+            "param": "patience"
+        },
+        {
+            "name": "Horizontal flip probability",
+            "value": "0.5",
+            "type": "float",
+            "help": "Set to 0 if mirrored objects are a different class (text, left / right parts). For pose, left and right keypoints are swapped by the flip_idx of the labels.",
+            "param": "hflip"
+        },
+        {
+            "name": "Quantize to int8",
+            "value": "yes",
+            "type": "select",
+            "valid": [
+                { "label": "Yes: float32 and int8 models", "value": "yes" },
+                { "label": "No: float32 only", "value": "no" }
+            ],
+            "help": "The int8 model keeps the attention and the box decode in float. The log and custom data report how well it agrees with the float model on validation images.",
+            "param": "int8"
+        },
+        {
+            "name": "Calibration images",
+            "value": "200",
+            "type": "int",
+            "help": "Training images used to calibrate the int8 model.",
+            "param": "calib-samples"
+        }
+    ]
+}

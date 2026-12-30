@@ -1,0 +1,4 @@
+# torch, torchvision, numpy and onnx come from requirements_torch_2.13.0_cuda.txt.
+# No onnxsim here: onnx 1.22 with onnxsim 0.6.5 can crash Python. The converter
+# environment (requirements_convert.txt) simplifies the ONNX model instead.
+libreyolo==1.10.0

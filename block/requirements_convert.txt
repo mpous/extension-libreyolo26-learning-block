@@ -1,0 +1,4 @@
+# ONNX -> LiteRT, installed into its own directory (/opt/convert, see the Dockerfile):
+# onnx2tf pins numpy, onnx and opencv versions that differ from the training stack.
+onnx2tf[tensorflow]==2.6.9
+onnx-graphsurgeon==0.6.1

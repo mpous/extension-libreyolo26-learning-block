@@ -1,0 +1,95 @@
+{
+    "version": 1,
+    "type": "machine-learning",
+    "info": {
+        "name": "LibreYOLO26 classification",
+        "description": "LibreYOLO26-cls n / s / m, fine-tuned from ImageNet or the COCO / Objects365 detectors' backbone. Outputs class probabilities.",
+        "operatesOn": "image",
+        "imageInputScaling": "0..1",
+        "indRequiresGpu": true,
+        "repositoryUrl": "https://github.com/LibreYOLO/libreyolo26"
+    },
+    "parameters": [
+        {
+            "name": "Task",
+            "value": "cls",
+            "type": "select",
+            "valid": [
+                { "label": "Classification", "value": "cls" }
+            ],
+            "help": "This block classifies whole images. The object detection version of the block does detection, segmentation, pose and OBB.",
+            "param": "task"
+        },
+        {
+            "name": "Model size",
+            "value": "n",
+            "type": "select",
+            "valid": [
+                { "label": "n (2.9M parameters)", "value": "n" },
+                { "label": "s (3.2M parameters)", "value": "s" },
+                { "label": "m (7.6M parameters)", "value": "m" }
+            ],
+            "help": "Larger models are more accurate and slower, and need more RAM and flash on the device.",
+            "param": "model-size"
+        },
+        {
+            "name": "Pretrained weights",
+            "value": "task",
+            "type": "select",
+            "valid": [
+                { "label": "ImageNet classifier", "value": "task" },
+                { "label": "COCO detector backbone (n and m)", "value": "coco" },
+                { "label": "Objects365 detector backbone (n and m)", "value": "obj365" },
+                { "label": "None (random initialization)", "value": "none" }
+            ],
+            "help": "Every choice is Apache-2.0 and part of the block image. The s classifier has a narrower backbone than the s detector, so size s starts from ImageNet or from random weights only.",
+            "param": "weights"
+        },
+        {
+            "name": "Number of training cycles",
+            "value": "60",
+            "type": "int",
+            "help": "Epochs. Training stops earlier, keeping the best epoch so far, if the project's time limit would be exceeded.",
+            "param": "epochs"
+        },
+        {
+            "name": "Batch size",
+            "value": "32",
+            "type": "int",
+            "help": "Images per step.",
+            "param": "batch-size"
+        },
+        {
+            "name": "Learning rate",
+            "value": "0",
+            "type": "float",
+            "help": "Peak learning rate. 0 uses LibreYOLO's default for classification.",
+            "param": "learning-rate"
+        },
+        {
+            "name": "Early stopping patience",
+            "value": "0",
+            "type": "int",
+            "help": "Stop after this many cycles without a better validation accuracy. 0 trains for every cycle.",
+            "param": "patience"
+        },
+        {
+            "name": "Quantize to int8",
+            "value": "yes",
+            "type": "select",
+            "valid": [
+                { "label": "Yes: float32 and int8 models", "value": "yes" },
+                { "label": "No: float32 only", "value": "no" }
+            ],
+            "help": "The log and custom data report how often the int8 model picks the same class as the float model on validation images.",
+            "param": "int8"
+        },
+        {
+            "name": "Calibration images",
+            "value": "200",
+            "type": "int",
+            "help": "Training images used to calibrate the int8 model.",
+            "param": "calib-samples"
+        }
+    ]
+}

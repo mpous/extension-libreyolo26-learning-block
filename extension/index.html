@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<!--
+  LibreYOLO26: a learn_block extension for the LibreYOLO26 custom learning block.
+  Picks the task, model size and pretrained weights, trains, and shows what the block
+  wrote to /home/custom_data (manifest.json, metrics.json, conversion.json, label_stats.json).
+
+  Serve with server.js (sets the frame-ancestors header), or deploy with _headers.
+  Register with navbarLocation learn_block, requiredApiKeyRole admin (it saves the block
+  settings and starts training) and authMethod api_key_via_postmessage.
+
+  Assets (Argon, Font Awesome, Open Sans, Chart.js 2, the API bindings) go in ./public:
+  run scripts/fetch-assets.sh once.
+-->
+<html>
+
+<head>
+    <meta charset="utf-8">
+    <title>Edge Impulse - LibreYOLO26</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0,user-scalable=0" />
+
+    <link rel="stylesheet" href="/public/assets/argon-dashboard.css">
+    <link rel="stylesheet" href="/public/assets/fontawesome-free-5.15.4-web/css/all.min.css">
+    <link rel="stylesheet" href="/public/assets/component.css">
+    <link rel="stylesheet" href="/public/assets/mobileclient.css">
+    <link rel="stylesheet" href="/public/assets/ei-tokens.css">
+    <link rel="icon" href="/public/assets/favicon-color/favicon-32.png" sizes="32x32">
+</head>
+
+<body>
+    <div class="container-fluid ei-page">
+        <div class="row">
+            <div class="col">
+
+                <!-- Connection screen: only outside Studio. -->
+                <div class="card shadow mx-auto" id="configure" style="display:none;max-width:560px">
+                    <div class="card-header">
+                        <h3 class="mb-0 ei-title">
+                            <span id="configure-name">LibreYOLO26</span>
+                            <span class="badge badge-primary ml-2">EDGE IMPULSE</span>
+                        </h3>
+                        <p class="text-sm text-muted mb-0 mt-2" id="configure-description"></p>
+                    </div>
+                    <div class="card-body">
+                        <label class="form-control-label" for="apiKey">Project API key</label>
+                        <input class="form-control form-control-sm" id="apiKey" type="password" placeholder="ei_…"
+                            autocomplete="off">
+                        <div class="invalid-feedback" data-binding-for="apiKey">Enter a key that starts with ei_</div>
+                        <p class="text-sm text-muted mt-2 mb-0">
+                            Find it in Studio under <strong>Dashboard &rarr; Keys</strong>. It needs write access:
+                            this extension saves the block settings and starts training.
+                        </p>
+
+                        <a class="text-sm d-inline-block mt-3" id="advanced-toggle" data-toggle="collapse"
+                            href="#advanced" role="button" aria-expanded="false" aria-controls="advanced">
+                            <i class="fas fa-cog mr-1"></i> Advanced
+                        </a>
+                        <div class="collapse mt-3" id="advanced">
+                            <div id="studioHost-field">
+                                <label class="form-control-label" for="studioHost">
+                                    Studio host
+                                    <i class="fas fa-question-circle text-light ml-1" data-toggle="tooltip"
+                                        title="Leave blank for studio.edgeimpulse.com. Point this at an internal deployment to test against it."></i>
+                                </label>
+                                <input class="form-control form-control-sm" id="studioHost" type="url"
+                                    placeholder="https://studio.edgeimpulse.com" autocomplete="off"
+                                    data-binding="studioHost">
+                                <div class="invalid-feedback" data-binding-for="studioHost">Enter an https:// URL</div>
+                            </div>
+                            <div class="mt-3" id="ingestionHost-field">
+                                <label class="form-control-label" for="ingestionHost">
+                                    Ingestion host
+                                    <i class="fas fa-question-circle text-light ml-1" data-toggle="tooltip"
+                                        title="Leave blank for ingestion.edgeimpulse.com. This extension doesn't upload data, so it is only checked."></i>
+                                </label>
+                                <input class="form-control form-control-sm" id="ingestionHost" type="url"
+                                    placeholder="https://ingestion.edgeimpulse.com" autocomplete="off"
+                                    data-binding="ingestionHost">
+                                <div class="invalid-feedback" data-binding-for="ingestionHost">Enter an https:// URL
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="card-footer py-4 text-right">
+                        <button class="btn btn-primary btn-sm" id="connect">Connect</button>
+                    </div>
+                </div>
+
+                <div id="app" style="display:none">
+
+                    <!-- 1. Header + description -->
+                    <div class="card shadow" id="header-card">
+                        <div class="card-body">
+                            <h3 class="mb-0 ei-title">
+                                <span id="extension-name">LibreYOLO26</span>
+                                <span class="badge badge-primary ml-2">EDGE IMPULSE</span>
+                            </h3>
+                            <p class="text-sm mb-0 mt-2" id="extension-description">Pick the task, model size and
+                                pretrained weights of the LibreYOLO26 learning block, train it, and compare the
+                                float32 and int8 models it produced.</p>
+                        </div>
+                    </div>
+
+                    <!-- 2. Last run, at a glance -->
+                    <div class="card shadow mt-4" id="metrics-card" style="display:none">
+                        <div class="card-header">
+                            <h3 class="mb-0">Last training run</h3>
+                        </div>
+                        <div class="card-body">
+                            <div class="ei-metric-grid" id="metrics"></div>
+                        </div>
+                    </div>
+
+                    <!-- 3. Settings -->
+                    <div class="card shadow mt-4" id="model-card">
+                        <div class="card-header">
+                            <h3 class="mb-0">Model</h3>
+                        </div>
+                        <div class="card-body" id="model-body">
+                            <div class="text-center py-6">
+                                <i class="fas fa-spinner spin-animation mr-1"></i> Loading...
+                            </div>
+                        </div>
+                        <div class="card-footer py-4" id="model-footer" style="display:none">
+                            <div class="row align-items-center">
+                                <div class="col text-sm text-muted" id="dirty-note"></div>
+                                <div class="col-auto">
+                                    <button class="btn btn-secondary btn-sm" id="save" disabled>Save</button>
+                                    <button class="btn btn-primary btn-sm" id="train" disabled>Save and train</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 4. Training job log -->
+                    <div class="card shadow mt-4" id="job-card" style="display:none">
+                        <div class="card-header">
+                            <div class="row align-items-center">
+                                <div class="col">
+                                    <h3 class="mb-0">Training</h3>
+                                </div>
+                                <div class="col-auto text-sm" id="job-status"></div>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <div id="job-error"></div>
+                            <pre class="ly-log mb-0" id="job-log"></pre>
+                        </div>
+                    </div>
+
+                    <!-- 5. Results from the block's custom data -->
+                    <div class="card shadow mt-4" id="results-card" style="display:none">
+                        <div class="card-header">
+                            <h3 class="mb-0">Results</h3>
+                        </div>
+                        <div id="results"></div>
+                    </div>
+
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <style>
+        .ei-metric-grid { display: grid; gap: 24px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+        .ei-metric { align-items: center; display: flex; gap: 12px; }
+        .ei-metric-badge {
+            align-items: center; border-radius: 50%; color: #fff; display: inline-flex; flex: none;
+            height: 44px; justify-content: center; width: 44px;
+        }
+        .ei-metric-value { color: var(--ei-default); display: block; font-size: 20px; font-weight: 600; line-height: 1.2; }
+        .ei-metric-sub { color: var(--ei-gray); display: block; font-size: 12px; }
+        .control-grid { display: grid; gap: 16px 40px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+        .ly-choice { display: flex; flex-wrap: wrap; gap: 8px; }
+        .ly-choice .btn { margin: 0; }
+        .ly-choice[data-param="model-size"] .btn { min-width: 44px; }
+        .ly-choice .btn.disabled { cursor: not-allowed; }
+        .ly-section + .ly-section { border-top: 1px solid var(--ei-lighter); margin-top: 24px; padding-top: 24px; }
+        .ly-log {
+            background: var(--ei-panel); border-radius: 6px; color: var(--ei-body); font-size: 12px;
+            max-height: 360px; min-height: 80px; overflow: auto; padding: 12px; white-space: pre-wrap;
+        }
+        .ly-chart { height: 260px; position: relative; }
+    </style>
+
+    <script src="/public/assets/js/plugins/jquery/dist/jquery.min.js"></script>
+    <script src="/public/assets/js/plugins/bootstrap/dist/js/bootstrap.bundle.js"></script>
+    <script src="/public/assets/js/plugins/chart.js/dist/Chart.min.js"></script>
+    <script src="/public/assets/studio-api/edge-impulse-api.js"></script>
+
+    <script>
+        (function () {
+            var DEFAULT_STUDIO_HOST = 'https://studio.edgeimpulse.com';
+            var DEFAULT_INGESTION_HOST = 'https://ingestion.edgeimpulse.com';
+
+            // Extra origins you deliberately trust, e.g. an internal Studio. Ships empty.
+            var TRUSTED_ORIGINS = [];
+
+            function isLoopback(hostname) {
+                return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+            }
+
+            function assertTrustedHost(url, what) {
+                var u;
+                try { u = new URL(url); } catch (ex) { throw new Error(what + ' is not a valid URL'); }
+                var isEdgeImpulse = u.protocol === 'https:' &&
+                    (u.hostname === 'edgeimpulse.com' || /\.edgeimpulse\.com$/.test(u.hostname));
+                var isLocalDev = isLoopback(u.hostname) && isLoopback(location.hostname);
+                if (!isEdgeImpulse && !isLocalDev && TRUSTED_ORIGINS.indexOf(u.origin) === -1) {
+                    throw new Error('Refusing to send the API key to ' + u.origin + ' (' + what + ')');
+                }
+            }
+
+            var POSTMESSAGE = '__POSTMESSAGE__';
+            var embedded = window.parent !== window;
+            var studioOrigin = null;
+
+            function requestApiKeyFromStudio(studioHost, timeoutMs) {
+                var origin = new URL(studioHost).origin;
+                return new Promise(function (resolve, reject) {
+                    var timer = setTimeout(function () {
+                        window.removeEventListener('message', onMessage);
+                        reject(new Error('Studio did not send an API key. Reload the page in Studio.'));
+                    }, timeoutMs || 10000);
+
+                    function onMessage(ev) {
+                        if (ev.source !== window.parent || ev.origin !== origin) return;
+                        var data = ev.data;
+                        if (!data || data.type !== 'set_api_key' || typeof data.apiKey !== 'string') return;
+                        clearTimeout(timer);
+                        window.removeEventListener('message', onMessage);
+                        resolve(data.apiKey);
+                    }
+
+                    window.addEventListener('message', onMessage);
+                    window.parent.postMessage({ type: 'REQUEST_API_KEY' }, origin);
+                });
+            }
+
+            function reportHeight() {
+                if (!embedded || !studioOrigin) return;
+                window.parent.postMessage({ type: 'IFRAME_HEIGHT', height: document.body.scrollHeight }, studioOrigin);
+            }
+
+            // ---- block knowledge ---------------------------------------------------------
+
+            var TASKS = {
+                det: { label: 'Detection', icon: 'vector-square', block: 'od',
+                    needs: 'Trains on the bounding boxes in your project.' },
+                seg: { label: 'Segmentation', icon: 'draw-polygon', block: 'od', shapes: 'polygons',
+                    needs: 'Needs polygons built into the block.' },
+                pose: { label: 'Pose', icon: 'child', block: 'od', shapes: 'keypoints',
+                    needs: 'Needs keypoints built into the block.' },
+                obb: { label: 'Oriented boxes', icon: 'clone', block: 'od', shapes: 'rotated boxes',
+                    needs: 'Needs rotated boxes built into the block, or obb_v1 labels from the OBB editor.' },
+                cls: { label: 'Classification', icon: 'tags', block: 'cls',
+                    needs: 'Trains on the image labels in your project.' },
+            };
+            var TASK_ORDER = ['det', 'seg', 'pose', 'obb', 'cls'];
+            var SIZE_ORDER = ['n', 's', 'm'];
+            var CHOICE_PARAMS = ['task', 'model-size', 'weights'];
+            // Below these, the log of the block warns too: check int8 on the device
+            var INT8_MIN = { f1: 0.6, top1: 0.8 };
+
+            function isLibreYolo(m) {
+                return m.type === 'transfer_organization' &&
+                    (/libreyolo26/i.test(m.repositoryUrl || '') || /^LibreYOLO26/i.test(m.name || ''));
+            }
+
+            function options(item) {
+                if (item.selectOptions && item.selectOptions.length) {
+                    return item.selectOptions.map(function (o) {
+                        return { value: String(o.value), label: o.optionLabel || String(o.value) };
+                    });
+                }
+                return (item.valid || []).map(function (v) {
+                    return typeof v === 'object' && v !== null
+                        ? { value: String(v.value), label: v.label || String(v.value) }
+                        : { value: String(v), label: String(v) };
+                });
+            }
+
+            function defaultOf(item) {
+                return String(item.defaultValue !== undefined && item.defaultValue !== null ? item.defaultValue
+                    : item.value !== undefined && item.value !== null ? item.value : '');
+            }
+
+            // The detector checkpoints only fit the n and m classifiers (see ly26_ei/tasks.py)
+            function weightAllowed(task, size, weights) {
+                return !(task === 'cls' && size === 's' && (weights === 'coco' || weights === 'obj365'));
+            }
+
+            // ---- helpers -----------------------------------------------------------------
+
+            function esc(s) {
+                return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) {
+                    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+                });
+            }
+
+            function errorText(ex) {
+                var message = typeof ex === 'string' ? ex : (ex && ex.message) || String(ex);
+                if (embedded && /401|invalid api key|unauthori[sz]ed/i.test(message)) {
+                    return 'The extension\'s API key has expired or was revoked. Reload the page in Studio.';
+                }
+                return message;
+            }
+
+            function alertHtml(kind, text) {
+                return '<div class="alert alert-' + kind + ' text-sm">' + esc(text) + '</div>';
+            }
+
+            function metric(color, icon, label, value, sub) {
+                return '<div class="ei-metric">' +
+                    '<span class="ei-metric-badge" style="background:' + color + '"><i class="fas fa-' + icon + '"></i></span>' +
+                    '<span><span class="ei-label">' + esc(label) + '</span>' +
+                    '<span class="ei-metric-value">' + esc(value) + '</span>' +
+                    (sub ? '<span class="ei-metric-sub">' + esc(sub) + '</span>' : '') + '</span></div>';
+            }
+
+            function dash() { return '<span class="text-muted">-</span>'; }
+
+            function fmt(v, digits) {
+                return typeof v === 'number' && isFinite(v) ? v.toFixed(digits === undefined ? 3 : digits) : null;
+            }
+
+            function pct(v) { return typeof v === 'number' && isFinite(v) ? (v * 100).toFixed(1) + '%' : null; }
+
+            function duration(s) {
+                if (typeof s !== 'number') return '-';
+                if (s < 90) return Math.round(s) + ' s';
+                if (s < 5400) return Math.round(s / 60) + ' min';
+                return (s / 3600).toFixed(1) + ' h';
+            }
+
+            function bytes(n) {
+                if (n < 1024) return n + ' B';
+                if (n < 1048576) return (n / 1024).toFixed(1) + ' kB';
+                return (n / 1048576).toFixed(1) + ' MB';
+            }
+
+            function metricLabel(name) {
+                if (!name) return 'Validation metric';
+                if (/accuracy_top1/.test(name)) return 'Top-1 accuracy';
+                var m = /mAP50-95(?:\((\w+)\))?/.exec(name);
+                var kind = /keypoints/.test(name) ? 'keypoints' : m && m[1] === 'M' ? 'mask' :
+                    m && m[1] === 'OBB' ? 'OBB' : 'box';
+                return m ? 'mAP50-95 (' + kind + ')' : name.replace(/^metrics\//, '');
+            }
+
+            function metricValue(name, v) {
+                return /accuracy/.test(name || '') ? pct(v) : fmt(v);
+            }
+
+            // ---- state -------------------------------------------------------------------
+
+            var S = {
+                api: null, projectId: null, learnId: null,
+                keras: null, blocks: [], block: null, items: {}, values: {}, saved: {},
+                busy: false, chart: null,
+            };
+
+            function selectedOrgModelId(keras) {
+                var layer = (keras.visualLayers || []).find(function (l) { return l.type === 'transfer_organization'; });
+                return layer ? layer.organizationModelId : null;
+            }
+
+            function chooseBlock(id) {
+                S.block = S.blocks.find(function (b) { return b.organizationModelId === id; }) || S.blocks[0];
+                S.items = {};
+                (S.block.customParameters || []).forEach(function (item) { S.items[item.param] = item; });
+                var current = selectedOrgModelId(S.keras) === S.block.organizationModelId
+                    ? (S.keras.customParameters || {}) : {};
+                S.values = {};
+                S.saved = {};
+                Object.keys(S.items).forEach(function (p) {
+                    var v = current[p] !== undefined && current[p] !== null && current[p] !== ''
+                        ? String(current[p]) : defaultOf(S.items[p]);
+                    var opts = options(S.items[p]);
+                    if (opts.length && !opts.some(function (o) { return o.value === v; })) v = defaultOf(S.items[p]);
+                    S.values[p] = v;
+                    S.saved[p] = selectedOrgModelId(S.keras) === S.block.organizationModelId ? v : null;
+                });
+            }
+
+            // ---- model card --------------------------------------------------------------
+
+            function choiceButtons(param, order, describe) {
+                var item = S.items[param];
+                if (!item) return '';
+                var avail = options(item);
+                var values = order.concat(avail.map(function (o) { return o.value; })
+                    .filter(function (v) { return order.indexOf(v) === -1; }));
+                return '<div class="ly-choice" role="group" data-param="' + esc(param) + '">' +
+                    values.map(function (v) {
+                        var opt = avail.find(function (o) { return o.value === v; });
+                        var d = describe(v, opt);
+                        var active = S.values[param] === v;
+                        var cls = 'btn btn-sm ' + (active ? 'btn-primary' : 'btn-outline-primary') +
+                            (d.disabled ? ' disabled' : '');
+                        return '<button type="button" class="' + cls + '" data-value="' + esc(v) + '"' +
+                            (d.disabled ? ' aria-disabled="true"' : '') +
+                            (d.title ? ' data-toggle="tooltip" title="' + esc(d.title) + '"' : '') + '>' +
+                            (d.icon ? '<i class="fas fa-' + d.icon + ' mr-1"></i>' : '') + esc(d.label) + '</button>';
+                    }).join('') + '</div>';
+            }
+
+            // "s (9.2M parameters; ...)" -> "9.2M parameters; ..."
+            function sizeCaption(size) {
+                var opt = options(S.items['model-size'] || { valid: [] }).find(function (o) { return o.value === size; });
+                return opt ? opt.label.replace(new RegExp('^' + size + '\\s*\\((.*)\\)$'), '$1') : '';
+            }
+
+            function fieldLabel(item, forId) {
+                return '<label class="form-control-label"' + (forId ? ' for="' + esc(forId) + '"' : '') + '>' +
+                    esc(item.name) +
+                    (item.help ? ' <i class="fas fa-question-circle text-light ml-1" data-toggle="tooltip" title="' +
+                        esc(item.help) + '"></i>' : '') + '</label>';
+            }
+
+            function inputFor(item) {
+                var id = 'p-' + item.param;
+                var v = S.values[item.param];
+                if (item.type === 'select' || options(item).length) {
+                    return '<select class="form-control form-control-sm" id="' + esc(id) + '" data-binding="' +
+                        esc(item.param) + '">' + options(item).map(function (o) {
+                            return '<option value="' + esc(o.value) + '"' + (o.value === v ? ' selected' : '') + '>' +
+                                esc(o.label) + '</option>';
+                        }).join('') + '</select>';
+                }
+                var num = item.type === 'int' || item.type === 'float';
+                return '<input class="form-control form-control-sm" id="' + esc(id) + '" data-binding="' +
+                    esc(item.param) + '"' + (num ? ' type="number" min="0" step="' +
+                        (item.type === 'int' ? '1' : 'any') + '"' : ' type="text"') +
+                    ' value="' + esc(v) + '">' +
+                    '<div class="invalid-feedback" data-binding-for="' + esc(item.param) + '">' +
+                    (item.type === 'int' ? 'Enter a whole number, 0 or more' : 'Enter a number, 0 or more') + '</div>';
+            }
+
+            function invalidParams() {
+                return Object.keys(S.items).filter(function (p) {
+                    var item = S.items[p], v = S.values[p];
+                    if (item.type === 'int') return !/^\d+$/.test(v) || (p === 'epochs' && Number(v) < 1);
+                    if (item.type === 'float') return v === '' || !isFinite(Number(v)) || Number(v) < 0;
+                    return false;
+                });
+            }
+
+            function renderModel() {
+                var body = document.getElementById('model-body');
+                var task = S.values.task, size = S.values['model-size'];
+                var html = '';
+
+                if (S.blocks.length > 1) {
+                    html += '<div class="ly-section"><div style="max-width:420px">' +
+                        '<label class="form-control-label" for="block-select">Block</label>' +
+                        '<select class="form-control form-control-sm" id="block-select">' +
+                        S.blocks.map(function (b) {
+                            return '<option value="' + b.organizationModelId + '"' +
+                                (b === S.block ? ' selected' : '') + '>' + esc(b.name) + '</option>';
+                        }).join('') + '</select></div></div>';
+                }
+                if (selectedOrgModelId(S.keras) !== S.block.organizationModelId) {
+                    html += '<div' + (S.blocks.length > 1 ? ' class="mt-3"' : '') + '>' + alertHtml('info',
+                        'This learning block doesn\'t use LibreYOLO26 yet. Saving switches it to "' + S.block.name + '".') +
+                        '</div>';
+                }
+
+                html += '<div class="ly-section"><label class="form-control-label">Task</label>' +
+                    choiceButtons('task', TASK_ORDER, function (v, opt) {
+                        var t = TASKS[v] || { label: v };
+                        if (!opt) {
+                            return { label: t.label, icon: t.icon, disabled: true,
+                                title: t.block === 'cls' ? 'Classification needs an image classification project.'
+                                    : 'Needs an object detection project.' };
+                        }
+                        return { label: t.label, icon: t.icon };
+                    }) +
+                    '<p class="text-sm text-muted mt-2 mb-0">' + esc((TASKS[task] || {}).needs || '') + '</p>';
+                if (TASKS[task] && TASKS[task].shapes) {
+                    html += '<p class="text-sm text-muted mt-1 mb-0">Studio passes only the boxes to a learning block, ' +
+                        'so the ' + esc(TASKS[task].shapes) + ' come from <code>labels/*.jsonl</code> in the block image ' +
+                        '(<code>scripts/export_labels.py</code>, then push). The deployed model gives the boxes; the ' +
+                        esc(TASKS[task].label.toLowerCase()) + ' model with its extra outputs is kept in the custom data.</p>';
+                }
+                html += '</div>';
+
+                html += '<div class="ly-section"><div class="control-grid"><div>' +
+                    '<label class="form-control-label">Model size' +
+                    (S.items['model-size'] && S.items['model-size'].help ? ' <i class="fas fa-question-circle text-light ml-1" data-toggle="tooltip" title="' +
+                        esc(S.items['model-size'].help) + '"></i>' : '') + '</label>' +
+                    choiceButtons('model-size', SIZE_ORDER, function (v, opt) {
+                        return opt ? { label: v } : { label: v, disabled: true, title: 'Not offered by this block.' };
+                    }) +
+                    '<p class="text-sm text-muted mt-2 mb-0">' + esc(sizeCaption(size)) + '</p></div>';
+
+                var w = S.items.weights;
+                if (w) {
+                    html += '<div>' + fieldLabel(w, 'p-weights') +
+                        '<select class="form-control form-control-sm" id="p-weights" data-binding="weights">' +
+                        options(w).map(function (o) {
+                            var ok = weightAllowed(task, size, o.value);
+                            return '<option value="' + esc(o.value) + '"' + (o.value === S.values.weights ? ' selected' : '') +
+                                (ok ? '' : ' disabled') + '>' + esc(o.label) + (ok ? '' : ' (not for size s)') + '</option>';
+                        }).join('') + '</select></div>';
+                }
+                html += '</div></div>';
+
+                var rest = Object.keys(S.items).filter(function (p) { return CHOICE_PARAMS.indexOf(p) === -1; });
+                if (rest.length) {
+                    html += '<div class="ly-section"><div class="control-grid">' + rest.map(function (p) {
+                        return '<div>' + fieldLabel(S.items[p], 'p-' + p) + inputFor(S.items[p]) + '</div>';
+                    }).join('') + '</div></div>';
+                }
+                body.innerHTML = html;
+
+                body.querySelectorAll('.ly-choice').forEach(function (group) {
+                    group.querySelectorAll('button').forEach(function (b) {
+                        b.addEventListener('click', function () {
+                            if (b.classList.contains('disabled') || S.busy) return;
+                            $('[data-toggle="tooltip"]').tooltip('hide');
+                            S.values[group.dataset.param] = b.dataset.value;
+                            if (!weightAllowed(S.values.task, S.values['model-size'], S.values.weights)) S.values.weights = 'task';
+                            renderModel();
+                        });
+                    });
+                });
+                body.querySelectorAll('[data-binding]').forEach(function (el) {
+                    el.addEventListener('input', function () {
+                        S.values[el.dataset.binding] = el.value.trim();
+                        el.classList.toggle('is-invalid', invalidParams().indexOf(el.dataset.binding) !== -1);
+                        updateFooter();
+                    });
+                });
+                var bs = document.getElementById('block-select');
+                if (bs) bs.addEventListener('change', function () { chooseBlock(Number(bs.value)); renderModel(); });
+
+                document.getElementById('model-footer').style.display = '';
+                $('[data-toggle="tooltip"]').tooltip();
+                updateFooter();
+                reportHeight();
+            }
+
+            function dirty() {
+                return Object.keys(S.items).some(function (p) { return S.saved[p] !== S.values[p]; });
+            }
+
+            function updateFooter() {
+                var bad = invalidParams().length > 0;
+                document.getElementById('save').disabled = S.busy || bad || !dirty();
+                document.getElementById('train').disabled = S.busy || bad;
+                document.getElementById('dirty-note').textContent = S.busy ? '' : bad ? 'Fix the highlighted fields.'
+                    : dirty() ? 'Unsaved changes.' : '';
+            }
+
+            function settings() {
+                var custom = Object.assign({}, S.keras.customParameters || {});
+                Object.keys(S.items).forEach(function (p) { custom[p] = S.values[p]; });
+                return {
+                    mode: 'visual',
+                    visualLayers: [{ type: 'transfer_organization', organizationModelId: S.block.organizationModelId }],
+                    customParameters: custom,
+                };
+            }
+
+            async function save() {
+                var body = settings();
+                await S.api.learn.setKeras(S.projectId, S.learnId, body);
+                S.keras.customParameters = body.customParameters;
+                S.keras.visualLayers = body.visualLayers;
+                Object.keys(S.items).forEach(function (p) { S.saved[p] = S.values[p]; });
+                return body;
+            }
+
+            function setBusy(busy, button) {
+                S.busy = busy;
+                var b = document.getElementById(button);
+                if (busy) {
+                    b.dataset.label = b.textContent;
+                    b.innerHTML = '<i class="fas fa-spinner spin-animation mr-1"></i> ' +
+                        (button === 'train' ? 'Training…' : 'Saving…');
+                } else if (b.dataset.label) {
+                    b.textContent = b.dataset.label;
+                }
+                document.querySelectorAll('#model-body select, #model-body input').forEach(function (el) { el.disabled = busy; });
+                updateFooter();
+            }
+
+            function showModelError(ex) {
+                var note = document.getElementById('dirty-note');
+                note.innerHTML = '<span class="text-danger"></span>';
+                note.firstChild.textContent = errorText(ex);
+                reportHeight();
+            }
+
+            // ---- training ----------------------------------------------------------------
+
+            var ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+            async function train() {
+                var log = document.getElementById('job-log');
+                var status = document.getElementById('job-status');
+                document.getElementById('job-error').innerHTML = '';
+                log.textContent = '';
+                document.getElementById('job-card').style.display = '';
+                status.innerHTML = '<i class="fas fa-spinner spin-animation mr-1"></i> Starting…';
+                reportHeight();
+
+                var body = await save();
+                var job = await S.api.jobs.trainKerasJob(S.projectId, S.learnId, body);
+                status.innerHTML = '<i class="fas fa-spinner spin-animation mr-1"></i> Running (job ' + Number(job.id) + ')';
+                var lines = [];
+                try {
+                    await S.api.runJobUntilCompletion({ type: 'project', projectId: S.projectId, jobId: job.id },
+                        function (msg) {
+                            var atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+                            lines.push(String(msg).replace(ANSI, '').replace(/\r?\n$/, ''));
+                            if (lines.length > 3000) lines.splice(0, lines.length - 3000);
+                            log.textContent = lines.join('\n');
+                            if (atEnd) log.scrollTop = log.scrollHeight;
+                        });
+                    status.innerHTML = '<span class="text-success"><i class="fas fa-check mr-1"></i> Finished</span>';
+                } catch (ex) {
+                    status.innerHTML = '<span class="text-danger"><i class="fas fa-times mr-1"></i> Failed</span>';
+                    document.getElementById('job-error').innerHTML = alertHtml('danger', errorText(ex));
+                }
+                S.keras = await S.api.learn.getKeras(S.projectId, S.learnId);
+                await loadResults();
+            }
+
+            // ---- results -----------------------------------------------------------------
+
+            async function readJson(path) {
+                var r = await S.api.learn.readLearnBlockCustomDataFile(S.projectId, S.learnId, { path: path });
+                return typeof r === 'string' ? JSON.parse(r) : r;
+            }
+
+            async function loadResults() {
+                var card = document.getElementById('results-card');
+                var out = document.getElementById('results');
+                card.style.display = '';
+                out.innerHTML = '<div class="card-body text-center py-6"><i class="fas fa-spinner spin-animation mr-1"></i> Loading...</div>';
+                reportHeight();
+                try {
+                    var files = (await S.api.learn.listLearnBlockCustomDataFiles(S.projectId, S.learnId)).files || [];
+                    var has = function (p) { return files.some(function (f) { return f.path === p; }); };
+                    if (!has('manifest.json')) {
+                        document.getElementById('metrics-card').style.display = 'none';
+                        out.innerHTML = '<div class="card-body text-center text-muted py-6">' + (S.keras.trained
+                            ? 'This block was trained without the LibreYOLO26 results (another block, or an older version). Train it again to see them here.'
+                            : 'Empty state. Train the block to see its results here.') + '</div>';
+                        reportHeight();
+                        return;
+                    }
+                    var manifest = await readJson('manifest.json');
+                    var reads = ['metrics.json', 'conversion.json', 'label_stats.json'].map(function (p) {
+                        return has(p) ? readJson(p).catch(function () { return null; }) : Promise.resolve(null);
+                    });
+                    var r = await Promise.all(reads);
+                    renderResults(manifest, r[0], r[1], r[2], files);
+                } catch (ex) {
+                    out.innerHTML = '<div class="card-body">' + alertHtml('danger', errorText(ex)) + '</div>';
+                    reportHeight();
+                }
+            }
+
+            function int8Agreement(m) {
+                var q = m.int8;
+                if (!q) return null;
+                if (typeof q.top1_agreement === 'number') return { label: 'Int8 vs float, top-1', v: q.top1_agreement, min: INT8_MIN.top1 };
+                if (typeof q.detection_f1 === 'number') return { label: 'Int8 vs float, F1', v: q.detection_f1, min: INT8_MIN.f1 };
+                return { label: 'Int8 vs float', v: null };
+            }
+
+            function renderResults(m, metrics, conv, stats, files) {
+                if (m.version !== 1 || m.block !== 'libreyolo26') {
+                    document.getElementById('results').innerHTML = '<div class="card-body">' + alertHtml('warning',
+                        'The custom data has a manifest this extension doesn\'t know (version ' + m.version + '). Update the extension.') + '</div>';
+                    return;
+                }
+                var t = TASKS[m.task_param] || { label: m.task };
+                var name = (m.metrics || {}).best_metric_name;
+                var best = (m.metrics || {}).best_metric !== undefined ? m.metrics.best_metric : (m.metrics || {}).best_mAP50_95;
+                var q = int8Agreement(m);
+                var tiles = [
+                    metric('#11cdef', 'cube', 'Model', t.label + ' · ' + m.model_size, m.weights_description),
+                    metric('#2dce89', 'chart-line', metricLabel(name), metricValue(name, best) || '-',
+                        (m.metrics || {}).best_epoch ? 'best at cycle ' + m.metrics.best_epoch : ''),
+                    metric('#11cdef', 'redo', 'Training cycles', m.epochs.completed + ' / ' + m.epochs.requested,
+                        m.stopped_early ? 'stopped early: ' + m.stopped_early : ''),
+                ];
+                if (q) {
+                    var low = q.v !== null && q.v < q.min;
+                    tiles.push(metric(low ? '#fb6340' : '#2dce89', 'microchip', q.label, q.v === null ? 'n/a' : pct(q.v),
+                        q.v === null ? 'no detections to compare' : low ? 'check int8 on the device' : 'on ' + m.int8.images + ' validation images'));
+                } else {
+                    tiles.push(metric('#8898aa', 'microchip', 'Int8', 'not built', ''));
+                }
+                tiles.push(metric('#5e72e4', 'clock', 'Training time', duration(m.seconds), m.input.width + '×' + m.input.height + ' input'));
+                document.getElementById('metrics').innerHTML = tiles.join('');
+                document.getElementById('metrics-card').style.display = '';
+
+                var html = '';
+                var cp = S.keras.customParameters || {};
+                if (cp.task && (cp.task !== m.task_param || cp['model-size'] !== m.model_size || cp.weights !== m.weights)) {
+                    html += '<div class="card-body pb-0">' + alertHtml('info', 'These results are from a ' + t.label.toLowerCase() +
+                        ' ' + m.model_size + ' run (' + m.weights + ' weights). The block is now set to ' +
+                        ((TASKS[cp.task] || {}).label || cp.task).toLowerCase() + ' ' + cp['model-size'] + ' (' + cp.weights +
+                        ' weights): train again to update them.') + '</div>';
+                }
+
+                var hist = (metrics && metrics.history) || [];
+                if (hist.length) {
+                    html += '<div class="card-body"><h4 class="mb-3">Training history</h4><div class="ly-chart"><canvas id="history-chart"></canvas></div></div>';
+                }
+
+                html += '<div class="card-body pb-3 border-top"><h4 class="mb-0">LiteRT models against ONNX</h4></div>';
+                if (conv && conv.error) {
+                    html += '<div class="card-body pt-0">' + alertHtml('warning', 'Conversion failed: ' + conv.error) + '</div>';
+                } else if (conv) {
+                    if (conv.timing_s && conv.timing_s.int8_error) {
+                        html += '<div class="card-body pt-0 pb-0">' + alertHtml('warning', 'Int8 conversion failed, the float32 model is still deployed: ' +
+                            conv.timing_s.int8_error) + '</div>';
+                    }
+                    var cls = m.task === 'classify';
+                    var rows = [['Float32', conv.float32], ['Int8', conv.int8], ['Int8, XNNPACK delegate', conv.int8_xnnpack]]
+                        .filter(function (r) { return r[1]; });
+                    html += '<div class="table-responsive"><table class="table align-items-center table-flush"><thead class="thead-light"><tr>' +
+                        '<th>Model</th><th class="text-right">Max abs diff</th>' +
+                        (cls ? '<th class="text-right">Top-1 agreement</th>'
+                            : '<th class="text-right">Detection F1</th><th class="text-right">Top-20 overlap</th><th class="text-right">Top-20 score diff</th>') +
+                        '</tr></thead><tbody>' + rows.map(function (r) {
+                            var c = r[1], v = cls ? c.top1_agreement : c.detection_f1;
+                            var min = cls ? INT8_MIN.top1 : INT8_MIN.f1;
+                            var badge = typeof v === 'number'
+                                ? '<span class="badge badge-' + (v >= 0.9 ? 'success' : v >= min ? 'info' : 'warning') + '">' + pct(v) + '</span>'
+                                : dash();
+                            return '<tr><td class="font-weight-bold">' + esc(r[0]) + '</td>' +
+                                '<td class="text-right">' + (fmt(c.max_abs_diff, 4) || dash()) + '</td>' +
+                                '<td class="text-right">' + badge + '</td>' +
+                                (cls ? '' : '<td class="text-right">' + (pct(c.top20_overlap) || dash()) + '</td>' +
+                                    '<td class="text-right">' + (fmt(c.top20_score_diff, 4) || dash()) + '</td>') + '</tr>';
+                        }).join('') + '</tbody></table></div>';
+                    html += '<div class="card-body pt-3 text-sm text-muted">Compared with the ONNX export on ' +
+                        esc((conv.float32 || {}).images || 0) + ' validation images' +
+                        (cls ? '.' : ', matching detections of the same class at IoU 0.5 and score 0.25.') +
+                        (conv.int8 ? ' The int8 model keeps ' + esc((conv.float_ops_in_int8 || []).join(', ') || 'no ops') +
+                            (conv.timing_s && conv.timing_s.float_nodes ? ' and ' + esc(conv.timing_s.float_nodes) + ' box decode ops' : '') +
+                            ' in float. The int8 row uses the builtin kernels, the arithmetic of the Edge Impulse SDK; ' +
+                            'the XNNPACK row is LiteRT\'s default CPU delegate, shown for reference.' : '') + '</div>';
+                }
+
+                if (stats && TASKS[m.task_param] && TASKS[m.task_param].shapes && (stats.train || stats.val)) {
+                    html += '<div class="card-body pb-3 border-top"><h4 class="mb-0">Built-in labels</h4></div>' +
+                        '<div class="table-responsive"><table class="table align-items-center table-flush"><thead class="thead-light"><tr>' +
+                        '<th>Split</th><th class="text-right">Images</th><th class="text-right">Left out</th><th class="text-right">Objects</th>' +
+                        '<th class="text-right">With a shape</th><th class="text-right">Without</th><th>Resize mode</th></tr></thead><tbody>' +
+                        ['train', 'val'].filter(function (k) { return stats[k]; }).map(function (k) {
+                            var s = stats[k];
+                            var modes = Object.keys(s.resize_modes || {}).map(function (r) { return r + ' ' + s.resize_modes[r]; }).join(', ');
+                            var without = s.targets_without_shape || 0;
+                            return '<tr><td class="font-weight-bold">' + (k === 'val' ? 'Validation' : 'Training') + '</td>' +
+                                '<td class="text-right">' + esc(s.images) + '</td>' +
+                                '<td class="text-right">' + (s.images_skipped ? '<span class="text-warning">' + esc(s.images_skipped) + '</span>' : '0') + '</td>' +
+                                '<td class="text-right">' + esc(s.targets) + '</td>' +
+                                '<td class="text-right">' + esc(s.targets_with_shape) + '</td>' +
+                                '<td class="text-right">' + (without ? '<span class="text-warning">' + esc(without) + '</span>' : '0') + '</td>' +
+                                '<td>' + (modes ? esc(modes) : dash()) + '</td></tr>';
+                        }).join('') + '</tbody></table></div>' +
+                        '<div class="card-body pt-3 text-sm text-muted">Objects without a shape: ' + esc({
+                            seg: 'their image is left out of training (a box would teach a rectangular mask).',
+                            pose: 'they train as boxes with every keypoint marked absent.',
+                            obb: 'they train as upright rotated boxes.',
+                        }[m.task_param] || '') + ' Export the labels again and push the block if this count is high.</div>';
+                }
+
+                html += '<div class="card-body pb-3 border-top"><h4 class="mb-0">Custom data files</h4></div>' +
+                    '<div class="table-responsive"><table class="table align-items-center table-flush"><thead class="thead-light">' +
+                    '<tr><th>Path</th><th class="text-right">Size</th></tr></thead><tbody>' +
+                    files.map(function (f) {
+                        return '<tr><td>' + esc(f.path) + '</td><td class="text-right">' + bytes(f.size) + '</td></tr>';
+                    }).join('') + '</tbody></table></div>' +
+                    '<div class="card-body pt-3 text-sm text-muted">Read them through the API ' +
+                    '(<code>listLearnBlockCustomDataFiles</code>, <code>readLearnBlockCustomDataFile</code>). ' +
+                    '<code>model_full_*.onnx</code> has every output of the task: masks, keypoints or angles.</div>';
+
+                document.getElementById('results').innerHTML = html;
+                if (hist.length) drawHistory(hist, name);
+                reportHeight();
+            }
+
+            function drawHistory(hist, name) {
+                if (S.chart) S.chart.destroy();
+                var few = hist.length <= 30;
+                S.chart = new Chart(document.getElementById('history-chart'), {
+                    type: 'line',
+                    data: {
+                        labels: hist.map(function (h) { return h.epoch; }),
+                        datasets: [
+                            { label: metricLabel(name), yAxisID: 'metric', borderColor: '#1f77b4', backgroundColor: '#1f77b4',
+                                fill: false, lineTension: 0.3, borderWidth: 2, pointRadius: few ? 2 : 0,
+                                data: hist.map(function (h) { return h.metric; }) },
+                            { label: 'Training loss', yAxisID: 'loss', borderColor: '#ff7f0e', backgroundColor: '#ff7f0e',
+                                fill: false, lineTension: 0.3, borderWidth: 2, pointRadius: few ? 2 : 0,
+                                data: hist.map(function (h) { return h.loss; }) },
+                        ],
+                    },
+                    options: {
+                        responsive: true, maintainAspectRatio: false, animation: false,
+                        legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } },
+                        scales: {
+                            xAxes: [{ scaleLabel: { display: true, labelString: 'Training cycle' }, gridLines: { display: false } }],
+                            yAxes: [
+                                { id: 'metric', position: 'left', ticks: { beginAtZero: true },
+                                    scaleLabel: { display: true, labelString: metricLabel(name) }, gridLines: { color: '#e9ecef' } },
+                                { id: 'loss', position: 'right',
+                                    scaleLabel: { display: true, labelString: 'Training loss' }, gridLines: { display: false } },
+                            ],
+                        },
+                    },
+                });
+            }
+
+            // ---- start -------------------------------------------------------------------
+
+            async function start(apiKey, hosts, params) {
+                assertTrustedHost(hosts.studioHost, 'Studio host');
+                assertTrustedHost(hosts.ingestionHost, 'ingestion host');
+                studioOrigin = new URL(hosts.studioHost).origin;
+
+                S.learnId = Number(params.get('learnId'));
+                if (!S.learnId) {
+                    throw new Error('Open this extension from a learning block in Studio, or add ?impulseId=…&learnId=… to the URL.');
+                }
+                S.api = new EdgeImpulseApi({ endpoint: hosts.studioHost });
+                await S.api.authenticate({ method: 'apiKey', apiKey: apiKey });
+                S.projectId = Number(params.get('projectId')) || (await S.api.projects.getCurrentApiKeyInfo()).projectId;
+
+                S.keras = await S.api.learn.getKeras(S.projectId, S.learnId);
+                S.blocks = (S.keras.transferLearningModels || []).filter(isLibreYolo);
+                if (!S.blocks.length) {
+                    document.getElementById('model-body').innerHTML = '<div class="text-center text-muted py-6">' +
+                        'No LibreYOLO26 block is available to this learning block.<br>Push it to your organization ' +
+                        '(<code>scripts/push.sh</code>): the object detection block for detection, segmentation, pose ' +
+                        'and OBB projects, the classification block for image classification projects.</div>';
+                    reportHeight();
+                    return;
+                }
+                chooseBlock(selectedOrgModelId(S.keras));
+                renderModel();
+
+                document.getElementById('save').addEventListener('click', function () {
+                    setBusy(true, 'save');
+                    save().then(function () { setBusy(false, 'save'); renderModel(); loadResults(); })
+                        .catch(function (ex) { setBusy(false, 'save'); showModelError(ex); });
+                });
+                document.getElementById('train').addEventListener('click', function () {
+                    setBusy(true, 'train');
+                    train().then(function () { setBusy(false, 'train'); renderModel(); })
+                        .catch(function (ex) {
+                            setBusy(false, 'train');
+                            document.getElementById('job-status').innerHTML = '';
+                            document.getElementById('job-error').innerHTML = alertHtml('danger', errorText(ex));
+                            reportHeight();
+                        });
+                });
+
+                await loadResults();
+            }
+
+            function fail(ex) {
+                document.getElementById('app').style.display = '';
+                document.getElementById('model-footer').style.display = 'none';
+                document.getElementById('model-body').innerHTML = alertHtml('danger', errorText(ex)).replace('text-sm', 'text-sm mb-0');
+                reportHeight();
+            }
+
+            function invalid(id, message) {
+                var el = document.getElementById(id);
+                var msg = document.querySelector('[data-binding-for="' + id + '"]');
+                if (msg && message) msg.textContent = message;
+                el.classList.add('is-invalid');
+                return false;
+            }
+
+            function readHost(id, fromParams, fallback, what) {
+                if (fromParams) return fromParams;
+                var el = document.getElementById(id);
+                var value = el.value.trim();
+                if (!value) return fallback;
+                try {
+                    assertTrustedHost(value, what);
+                } catch (ex) {
+                    document.getElementById('advanced').classList.add('show');
+                    invalid(id, ex.message);
+                    return null;
+                }
+                el.classList.remove('is-invalid');
+                return value;
+            }
+
+            var params = new URLSearchParams(location.search);
+            var hostParams = { studioHost: params.get('studioHost'), ingestionHost: params.get('ingestionHost') };
+            var urlHosts = {
+                studioHost: hostParams.studioHost || DEFAULT_STUDIO_HOST,
+                ingestionHost: hostParams.ingestionHost || DEFAULT_INGESTION_HOST,
+            };
+
+            if (params.get('apiKey') === POSTMESSAGE && embedded) {
+                document.getElementById('app').style.display = '';
+                Promise.resolve()
+                    .then(function () {
+                        assertTrustedHost(urlHosts.studioHost, 'Studio host');
+                        return requestApiKeyFromStudio(urlHosts.studioHost);
+                    })
+                    .then(function (key) { return start(key, urlHosts, params); })
+                    .catch(fail);
+            } else {
+                document.getElementById('configure-name').textContent =
+                    document.getElementById('extension-name').textContent;
+                document.getElementById('configure-description').textContent =
+                    document.getElementById('extension-description').textContent.replace(/\s+/g, ' ').trim();
+                document.getElementById('configure').style.display = '';
+
+                if (hostParams.studioHost) document.getElementById('studioHost-field').remove();
+                if (hostParams.ingestionHost) document.getElementById('ingestionHost-field').remove();
+                if (hostParams.studioHost && hostParams.ingestionHost) {
+                    document.getElementById('advanced-toggle').remove();
+                    document.getElementById('advanced').remove();
+                }
+
+                document.getElementById('connect').addEventListener('click', function () {
+                    var el = document.getElementById('apiKey');
+                    if (!/^ei_/.test(el.value.trim())) { invalid('apiKey'); return; }
+                    el.classList.remove('is-invalid');
+
+                    var studioHost = readHost('studioHost', hostParams.studioHost, DEFAULT_STUDIO_HOST, 'Studio host');
+                    var ingestionHost = readHost('ingestionHost', hostParams.ingestionHost, DEFAULT_INGESTION_HOST, 'ingestion host');
+                    if (!studioHost || !ingestionHost) { reportHeight(); return; }
+
+                    var key = el.value.trim();
+                    el.value = '';
+                    document.getElementById('configure').style.display = 'none';
+                    document.getElementById('app').style.display = '';
+                    start(key, { studioHost: studioHost, ingestionHost: ingestionHost }, params).catch(fail);
+                });
+                reportHeight();
+            }
+
+            window.addEventListener('load', reportHeight);
+            if (window.ResizeObserver) new ResizeObserver(reportHeight).observe(document.body);
+            $(function () { $('[data-toggle="tooltip"]').tooltip(); });
+        })();
+    </script>
+</body>
+
+</html>
