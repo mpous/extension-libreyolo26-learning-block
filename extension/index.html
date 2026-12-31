@@ -1,15 +1,21 @@
 <!DOCTYPE html>
 <!--
   LibreYOLO26: a learn_block extension for the LibreYOLO26 custom learning block.
-  Picks the task, model size and pretrained weights, trains, and shows what the block
-  wrote to /home/custom_data (manifest.json, metrics.json, conversion.json, label_stats.json).
+  - Model: picks the task, model size and pretrained weights, trains, and shows what the
+    block wrote to /home/custom_data (manifest.json, metrics.json, conversion.json, label_stats.json).
+  - Dataset: uploads a YOLO dataset folder (boxes to Studio, keypoints / polygons / rotated
+    boxes to the ly26_v1 sample metadata, like block/scripts/upload_yolo_dataset.py) and
+    shows the samples with their shapes.
+  - Test: runs model_full_pose.onnx from the custom data in the browser (onnxruntime-web)
+    on the test set, with the keypoint and box mAP of the training log.
+  The logic that doesn't touch the page is in ly26.js.
 
   Serve with server.js (sets the frame-ancestors header), or deploy with _headers.
   Register with navbarLocation learn_block, requiredApiKeyRole admin (it saves the block
-  settings and starts training) and authMethod api_key_via_postmessage.
+  settings, starts training and uploads data) and authMethod api_key_via_postmessage.
 
-  Assets (Argon, Font Awesome, Open Sans, Chart.js 2, the API bindings) go in ./public:
-  run scripts/fetch-assets.sh once.
+  Assets (Argon, Font Awesome, Open Sans, Chart.js 2, the API bindings, onnxruntime-web,
+  js-yaml) go in ./public: run scripts/fetch-assets.sh once.
 -->
 <html>
 
@@ -47,7 +53,7 @@
                         <div class="invalid-feedback" data-binding-for="apiKey">Enter a key that starts with ei_</div>
                         <p class="text-sm text-muted mt-2 mb-0">
                             Find it in Studio under <strong>Dashboard &rarr; Keys</strong>. It needs write access:
-                            this extension saves the block settings and starts training.
+                            this extension saves the block settings, starts training and uploads data.
                         </p>
 
                         <a class="text-sm d-inline-block mt-3" id="advanced-toggle" data-toggle="collapse"
@@ -70,7 +76,7 @@
                                 <label class="form-control-label" for="ingestionHost">
                                     Ingestion host
                                     <i class="fas fa-question-circle text-light ml-1" data-toggle="tooltip"
-                                        title="Leave blank for ingestion.edgeimpulse.com. This extension doesn't upload data, so it is only checked."></i>
+                                        title="Leave blank for ingestion.edgeimpulse.com. The Dataset tab uploads its images there."></i>
                                 </label>
                                 <input class="form-control form-control-sm" id="ingestionHost" type="url"
                                     placeholder="https://ingestion.edgeimpulse.com" autocomplete="off"
@@ -87,7 +93,22 @@
 
                 <div id="app" style="display:none">
 
-                    <!-- 1. Header + description -->
+                    <ul class="nav nav-pills ei-tabs" role="tablist" id="tabs" style="display:none">
+                        <li class="nav-item">
+                            <a class="nav-link active" data-toggle="tab" href="#pane-model" role="tab">
+                                <i class="fas fa-cube mr-1"></i> Model</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" data-toggle="tab" href="#pane-dataset" role="tab">
+                                <i class="fas fa-database mr-1"></i> Dataset</a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link" data-toggle="tab" href="#pane-test" role="tab">
+                                <i class="fas fa-vial mr-1"></i> Test</a>
+                        </li>
+                    </ul>
+
+                    <!-- 1. Header + description, for every tab -->
                     <div class="card shadow" id="header-card">
                         <div class="card-body">
                             <h3 class="mb-0 ei-title">
@@ -99,6 +120,9 @@
                                 float32 and int8 models it produced.</p>
                         </div>
                     </div>
+
+                    <div class="tab-content">
+                    <div class="tab-pane fade show active" id="pane-model" role="tabpanel">
 
                     <!-- 2. Last run, at a glance -->
                     <div class="card shadow mt-4" id="metrics-card" style="display:none">
@@ -155,6 +179,127 @@
                         <div id="results"></div>
                     </div>
 
+                    </div>
+
+                    <!-- Dataset: YOLO folder upload and the samples with their shapes -->
+                    <div class="tab-pane fade" id="pane-dataset" role="tabpanel">
+
+                    <div class="card shadow mt-4" id="upload-card">
+                        <div class="card-header">
+                            <div class="row align-items-center">
+                                <div class="col">
+                                    <h3 class="mb-0">Upload a YOLO dataset</h3>
+                                </div>
+                                <div class="col-auto">
+                                    <button class="btn btn-sm btn-outline-primary" id="ds-choose">
+                                        <i class="fas fa-folder-open mr-1"></i> Choose folder</button>
+                                    <input type="file" id="ds-input" webkitdirectory multiple hidden>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="ds-body">
+                            <div class="card-body text-center text-muted py-6">Empty state. Choose the folder of a YOLO
+                                dataset: <code>data.yaml</code> with its <code>images</code> and <code>labels</code>
+                                folders, the Ultralytics layout.</div>
+                        </div>
+                        <div class="card-footer py-4">
+                            <div class="row align-items-center">
+                                <div class="col text-sm text-muted" id="ds-note"></div>
+                                <div class="col-auto">
+                                    <button class="btn btn-secondary btn-sm" id="ds-stop" style="display:none">Stop</button>
+                                    <button class="btn btn-primary btn-sm" id="ds-upload" disabled>Upload</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card shadow mt-4" id="viewer-card">
+                        <div class="card-header">
+                            <div class="row align-items-center">
+                                <div class="col">
+                                    <h3 class="mb-0">Samples</h3>
+                                </div>
+                                <div class="col-auto d-flex align-items-center">
+                                    <span class="text-sm mr-2">Set</span>
+                                    <select class="form-control form-control-sm w-auto mr-3" id="vw-category">
+                                        <option value="training">Training</option>
+                                        <option value="testing">Test</option>
+                                    </select>
+                                    <span class="text-sm mr-2">Show</span>
+                                    <select class="form-control form-control-sm w-auto" id="vw-filter">
+                                        <option value="shapes">With shapes</option>
+                                        <option value="all">All samples</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="card-body" id="vw-stats"></div>
+                        <div class="card-body border-top" id="vw-detail" style="display:none"></div>
+                        <div class="card-body pt-0" id="vw-grid"></div>
+                        <div class="card-footer py-4" id="vw-footer" style="display:none"></div>
+                    </div>
+
+                    </div>
+
+                    <!-- Test: the full pose model in the browser -->
+                    <div class="tab-pane fade" id="pane-test" role="tabpanel">
+
+                    <div class="card shadow mt-4" id="test-card">
+                        <div class="card-header">
+                            <h3 class="mb-0">Test the pose model</h3>
+                        </div>
+                        <div id="test-body">
+                            <div class="card-body text-center py-6">
+                                <i class="fas fa-spinner spin-animation mr-1"></i> Loading...
+                            </div>
+                        </div>
+                        <div class="card-footer py-4" id="test-footer" style="display:none">
+                            <div class="row align-items-center">
+                                <div class="col text-sm text-muted" id="test-note"></div>
+                                <div class="col-auto">
+                                    <button class="btn btn-secondary btn-sm" id="test-stop" style="display:none">Stop</button>
+                                    <button class="btn btn-primary btn-sm" id="test-run" disabled>Test model</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card shadow mt-4" id="eval-card" style="display:none">
+                        <div class="card-header">
+                            <div class="row align-items-center">
+                                <div class="col">
+                                    <h3 class="mb-0">Test results</h3>
+                                </div>
+                                <div class="col-auto text-sm text-muted" id="ev-summary"></div>
+                            </div>
+                        </div>
+                        <div id="eval-body"></div>
+                        <div class="card-footer py-4" id="ev-footer" style="display:none"></div>
+                    </div>
+
+                    <div class="card shadow mt-4" id="try-card" style="display:none">
+                        <div class="card-header">
+                            <div class="row align-items-center">
+                                <div class="col">
+                                    <h3 class="mb-0">Try your own image</h3>
+                                </div>
+                                <div class="col-auto">
+                                    <button class="btn btn-sm btn-outline-primary" id="try-choose">
+                                        <i class="fas fa-image mr-1"></i> Choose image</button>
+                                    <input type="file" id="try-input" accept="image/*" hidden>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="try-body">
+                            <div class="card-body text-center text-muted py-6">Empty state. Choose an image: it is
+                                resized the way the impulse does, and shows the detections above the confidence
+                                threshold.</div>
+                        </div>
+                    </div>
+
+                    </div>
+                    </div>
+
                 </div>
 
             </div>
@@ -181,12 +326,35 @@
             max-height: 360px; min-height: 80px; overflow: auto; padding: 12px; white-space: pre-wrap;
         }
         .ly-chart { height: 260px; position: relative; }
+        .ei-progress-block + .ei-progress-block { margin-top: 16px; }
+        .ei-suggested { background: rgba(251, 99, 64, 0.1); border-radius: 6px; padding: 20px 24px; }
+        .ei-suggested h4 { color: #32325d; font-size: 15px; font-weight: 600; }
+        .ei-suggested-list { color: #525f7f; list-style: none; margin: 0; padding-left: 12px; }
+        .ei-suggested-list li { padding: 4px 0; }
+        .ei-suggested-list li::before { content: "• "; }
+        .ly-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+        .ly-tile { border: 1px solid var(--ei-lighter); border-radius: 6px; cursor: pointer; overflow: hidden; }
+        .ly-tile:hover, .ly-tile.active { border-color: #5e72e4; }
+        .ly-tile canvas, .ly-big canvas { background: var(--ei-panel); display: block; width: 100%; }
+        .ly-tile-caption { font-size: 12px; padding: 6px 8px; }
+        .ly-tile-caption .ly-name { color: var(--ei-default); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ly-tile-caption .ly-sub { color: var(--ei-gray); display: block; }
+        .ly-big { display: grid; gap: 24px; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); }
+        .ly-big canvas { border-radius: 6px; }
+        .ly-big .table th, .ly-big .table td { padding-left: .5rem; padding-right: .5rem; }
+        @media (max-width: 720px) { .ly-big { grid-template-columns: minmax(0, 1fr); } }
+        .ly-legend { display: inline-block; height: 10px; margin-right: 6px; width: 18px; }
+        .ly-legend.gt { border: 2px dashed #2dce89; }
+        .ly-legend.pred { background: #5e72e4; }
     </style>
 
     <script src="/public/assets/js/plugins/jquery/dist/jquery.min.js"></script>
     <script src="/public/assets/js/plugins/bootstrap/dist/js/bootstrap.bundle.js"></script>
     <script src="/public/assets/js/plugins/chart.js/dist/Chart.min.js"></script>
     <script src="/public/assets/studio-api/edge-impulse-api.js"></script>
+    <script src="/public/assets/js-yaml/js-yaml.umd.min.js"></script>
+    <script src="/public/assets/ort/ort.wasm.min.js"></script>
+    <script src="/ly26.js"></script>
 
     <script>
         (function () {
@@ -355,7 +523,8 @@
             // ---- state -------------------------------------------------------------------
 
             var S = {
-                api: null, projectId: null, learnId: null,
+                api: null, projectId: null, learnId: null, impulseId: null,
+                apiKey: null, studioHost: null, ingestionHost: null,
                 keras: null, blocks: [], block: null, items: {}, values: {}, saved: {},
                 busy: false, chart: null,
             };
@@ -821,6 +990,1074 @@
                 });
             }
 
+            // ---- tabs --------------------------------------------------------------------
+
+            var DESCRIPTIONS = {
+                'pane-model': 'Pick the task, model size and pretrained weights of the LibreYOLO26 learning block, ' +
+                    'train it, and compare the float32 and int8 models it produced.',
+                'pane-dataset': 'Upload a YOLO dataset with its keypoints, polygons or rotated boxes, and check the ' +
+                    'shapes the block will train on.',
+                'pane-test': 'Run the pose model on your test set in the browser, with the keypoint mAP of the ' +
+                    'training log, and try it on your own images.',
+            };
+            var CONFIGURE_DESCRIPTION = 'Train the LibreYOLO26 learning block, upload YOLO datasets with keypoints, ' +
+                'polygons or rotated boxes, and test pose models in the browser.';
+            // Samples with a ly26_v1 document (no values: any value)
+            var METADATA_FILTER = JSON.stringify([{ key: 'ly26_v1', op: 'eq' }]);
+
+            function initTabs() {
+                document.getElementById('tabs').style.display = '';
+                $('#tabs a[data-toggle="tab"]').on('shown.bs.tab', function (e) {
+                    var pane = e.target.getAttribute('href').slice(1);
+                    document.getElementById('extension-description').textContent = DESCRIPTIONS[pane];
+                    if (pane === 'pane-dataset' && !VW.loaded) loadViewer();
+                    if (pane === 'pane-test' && !T.running) loadTest();
+                    reportHeight();
+                });
+                initDataset();
+                initTest();
+            }
+
+            // ---- shared pieces -----------------------------------------------------------
+
+            function spinner(text, bare) {
+                var inner = '<i class="fas fa-spinner spin-animation mr-1"></i> ' + esc(text || 'Loading...');
+                return '<div class="' + (bare ? '' : 'card-body ') + 'text-center py-6">' + inner + '</div>';
+            }
+
+            function emptyHtml(html, bare) {
+                return '<div class="' + (bare ? '' : 'card-body ') + 'text-center text-muted py-6">' + html + '</div>';
+            }
+
+            function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+            function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+            function progressHtml(label, frac, desc, color) {
+                var p = Math.round(Math.max(0, Math.min(1, frac)) * 100);
+                return '<div class="ei-progress-block"><div class="d-flex justify-content-between">' +
+                    '<span class="font-weight-bold" style="color:#32325d">' + esc(label) + '</span>' +
+                    '<span style="color:#32325d">' + p + '%</span></div>' +
+                    '<div class="progress my-2" style="height:6px;background:#e9ecef"><div class="progress-bar" style="width:' +
+                    p + '%;background:' + (color || '#5e72e4') + '"></div></div>' +
+                    '<div class="text-sm text-muted">' + esc(desc) + '</div></div>';
+            }
+
+            function score(v) { return typeof v === 'number' && v >= 0 ? v.toFixed(3) : '-'; }
+
+            function renderPager(el, page, pages, go) {
+                if (pages <= 1) { el.style.display = 'none'; el.innerHTML = ''; return; }
+                function item(p, label, disabled, active) {
+                    return '<li class="page-item' + (disabled ? ' disabled' : '') + (active ? ' active' : '') + '">' +
+                        '<a class="page-link" href="#" data-page="' + p + '">' + label + '</a></li>';
+                }
+                var gap = '<li class="page-item disabled"><span class="page-link">…</span></li>';
+                var lo = Math.max(0, page - 2), hi = Math.min(pages - 1, page + 2);
+                var html = item(page - 1, '<i class="fas fa-angle-left"></i>', page === 0);
+                if (lo > 0) html += item(0, '1') + (lo > 1 ? gap : '');
+                for (var p = lo; p <= hi; p++) html += item(p, String(p + 1), false, p === page);
+                if (hi < pages - 1) html += (hi < pages - 2 ? gap : '') + item(pages - 1, String(pages));
+                html += item(page + 1, '<i class="fas fa-angle-right"></i>', page === pages - 1);
+                el.innerHTML = '<div class="row align-items-center"><div class="col text-sm text-muted">Page ' + (page + 1) +
+                    ' of ' + pages + '</div><div class="col-auto"><ul class="pagination justify-content-end mb-0">' + html +
+                    '</ul></div></div>';
+                el.style.display = '';
+                el.querySelectorAll('a[data-page]').forEach(function (a) {
+                    a.addEventListener('click', function (ev) {
+                        ev.preventDefault();
+                        var li = a.parentNode;
+                        if (!li.classList.contains('disabled') && !li.classList.contains('active')) go(Number(a.dataset.page));
+                    });
+                });
+            }
+
+            // Studio palette without green, which marks the ground truth on the Test tab
+            var PALETTE = ['#5e72e4', '#fb6340', '#11cdef', '#f5365c', '#825ee4', '#ffd600', '#172b4d'];
+            var GT_COLOR = '#2dce89';
+            var KPT_MIN = 0.5;  // predicted keypoints drawn above this confidence
+            var labelColors = {};
+
+            function colorOf(label) {
+                if (!Object.prototype.hasOwnProperty.call(labelColors, label)) {
+                    labelColors[label] = PALETTE[Object.keys(labelColors).length % PALETTE.length];
+                }
+                return labelColors[label];
+            }
+
+            /*
+             * Draws an image and its shapes, all in image pixels: [{ color, dashed, label,
+             * box: [x0, y0, x1, y1], pts: [[x, y], ...], kpts: [[x, y, v], ...], kptMin, hollow, pred }].
+             * Keypoints are drawn when v > kptMin; labelled ones with v = 1 (occluded) are hollow.
+             */
+            function paint(canvas, bmp, shapes, maxWidth, withLabels) {
+                var s = Math.min(1, maxWidth / bmp.width);
+                canvas.width = Math.max(1, Math.round(bmp.width * s));
+                canvas.height = Math.max(1, Math.round(bmp.height * s));
+                var ctx = canvas.getContext('2d');
+                ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+                var lw = Math.max(1.5, canvas.width / 240), r = Math.max(2, canvas.width / 150);
+                shapes.forEach(function (o) {
+                    ctx.save();
+                    ctx.strokeStyle = o.color;
+                    ctx.fillStyle = o.color;
+                    ctx.lineWidth = lw;
+                    ctx.setLineDash(o.dashed ? [lw * 3, lw * 2] : []);
+                    if (o.box) ctx.strokeRect(o.box[0] * s, o.box[1] * s, (o.box[2] - o.box[0]) * s, (o.box[3] - o.box[1]) * s);
+                    if (o.pts && o.pts.length) {
+                        ctx.beginPath();
+                        o.pts.forEach(function (p, i) {
+                            if (i) ctx.lineTo(p[0] * s, p[1] * s); else ctx.moveTo(p[0] * s, p[1] * s);
+                        });
+                        ctx.closePath();
+                        ctx.globalAlpha = 0.25;
+                        ctx.fill();
+                        ctx.globalAlpha = 1;
+                        ctx.stroke();
+                    }
+                    if (o.kpts) {
+                        var min = o.kptMin || 0;
+                        var on = function (k) { return k && k[2] > min; };
+                        if (o.kpts.length === 17) {
+                            LY26.COCO_SKELETON.forEach(function (e) {
+                                var a = o.kpts[e[0]], b = o.kpts[e[1]];
+                                if (!on(a) || !on(b)) return;
+                                ctx.beginPath();
+                                ctx.moveTo(a[0] * s, a[1] * s);
+                                ctx.lineTo(b[0] * s, b[1] * s);
+                                ctx.stroke();
+                            });
+                        }
+                        ctx.setLineDash([]);
+                        o.kpts.forEach(function (k) {
+                            if (!on(k)) return;
+                            ctx.beginPath();
+                            ctx.arc(k[0] * s, k[1] * s, r, 0, 2 * Math.PI);
+                            if (o.hollow || (!o.pred && k[2] === 1)) {
+                                ctx.fillStyle = '#fff';
+                                ctx.fill();
+                                ctx.stroke();
+                                ctx.fillStyle = o.color;
+                            } else {
+                                ctx.fill();
+                            }
+                        });
+                    }
+                    if (withLabels && o.label && (o.box || (o.pts && o.pts.length))) {
+                        var x = o.box ? o.box[0] : Math.min.apply(null, o.pts.map(function (p) { return p[0]; }));
+                        var y = o.box ? o.box[1] : Math.min.apply(null, o.pts.map(function (p) { return p[1]; }));
+                        ctx.font = '600 12px "Open Sans", sans-serif';
+                        var tw = ctx.measureText(o.label).width + 8, ty = Math.max(0, y * s - 18);
+                        ctx.setLineDash([]);
+                        ctx.fillRect(x * s, ty, tw, 18);
+                        ctx.fillStyle = '#fff';
+                        ctx.fillText(o.label, x * s + 4, ty + 13);
+                    }
+                    ctx.restore();
+                });
+            }
+
+            // ---- dataset: upload ---------------------------------------------------------
+
+            var DS = null;  // { files, yaml, conf, splits, running, stop, result }
+            var DS_TASKS = [['det', 'Detection (boxes only)'], ['seg', 'Segmentation (polygons)'],
+                ['pose', 'Pose (keypoints)'], ['obb', 'Oriented boxes (4 corners)']];
+            var SPLIT_NAMES = { train: 'Train', val: 'Validation', test: 'Test' };
+            var SET_NAMES = { training: 'Training', testing: 'Test' };
+            var UPLOAD_WORKERS = 4;
+
+            function initDataset() {
+                var input = document.getElementById('ds-input');
+                document.getElementById('ds-choose').addEventListener('click', function () { input.click(); });
+                input.addEventListener('change', function () {
+                    if (input.files && input.files.length) chooseDataset(input.files);
+                    input.value = '';
+                });
+                document.getElementById('ds-upload').addEventListener('click', function () {
+                    if (DS && !DS.running && dsValid()) uploadDataset();
+                });
+                document.getElementById('ds-stop').addEventListener('click', function () {
+                    if (DS && DS.running) { DS.stop = true; this.disabled = true; }
+                });
+                document.getElementById('vw-category').addEventListener('change', function () { loadViewer(); });
+                document.getElementById('vw-filter').addEventListener('change', function () { loadViewer(); });
+            }
+
+            // data.yaml first, then the shallowest
+            function yamlOrder(a, b) {
+                var na = LY26.basename(a).toLowerCase() === 'data.yaml' ? 0 : 1;
+                var nb = LY26.basename(b).toLowerCase() === 'data.yaml' ? 0 : 1;
+                return na - nb || a.split('/').length - b.split('/').length || (a < b ? -1 : 1);
+            }
+
+            async function chooseDataset(list) {
+                var body = document.getElementById('ds-body');
+                DS = null;
+                dsFooter();
+                body.innerHTML = spinner('Reading the folder…');
+                reportHeight();
+                try {
+                    var files = {}, paths = [];
+                    Array.prototype.forEach.call(list, function (f) {
+                        var p = LY26.normPath(f.webkitRelativePath || f.name);
+                        files[p] = f;
+                        paths.push(p);
+                    });
+                    var yamls = paths.filter(function (p) { return /\.ya?ml$/i.test(p); }).sort(yamlOrder);
+                    var yaml = null, cfg = null;
+                    for (var i = 0; i < yamls.length && !yaml; i++) {
+                        try {
+                            var c = jsyaml.load(await files[yamls[i]].text());
+                            if (c && typeof c === 'object' && c.names) { yaml = yamls[i]; cfg = c; }
+                        } catch (ex) { /* not a dataset file */ }
+                    }
+                    if (!yaml) throw new Error('No data.yaml with class names in this folder. Choose the folder that holds data.yaml.');
+                    var conf = LY26.readConfig(cfg);
+                    var splits = [];
+                    for (var k = 0; k < 3; k++) {
+                        var split = ['train', 'val', 'test'][k];
+                        if (!conf.splits[split]) continue;
+                        var r = await LY26.splitImages(conf, yaml, paths, split, function (p) { return files[p].text(); });
+                        splits.push({ split: split, category: LY26.CATEGORY[split], images: r.images, missing: r.missing,
+                            labelled: r.images.filter(function (p) { return files[LY26.labelPath(p)]; }).length });
+                    }
+                    if (!splits.some(function (s) { return s.images.length; })) {
+                        throw new Error('None of the images data.yaml lists (train, val, test) are in this folder.');
+                    }
+                    DS = { files: files, yaml: yaml, conf: conf, splits: splits, running: false, stop: false, result: null };
+                    renderDataset(await guessTask(conf, splits, files));
+                } catch (ex) {
+                    DS = null;
+                    body.innerHTML = '<div class="card-body">' + alertHtml('danger', errorText(ex)).replace('text-sm', 'text-sm mb-0') + '</div>';
+                    dsFooter();
+                    reportHeight();
+                }
+            }
+
+            // pose with kpt_shape; otherwise from the first label file: 5 values a box, 9 an OBB, more a polygon
+            async function guessTask(conf, splits, files) {
+                if (conf.kpt_shape) return 'pose';
+                for (var i = 0; i < splits.length; i++) {
+                    for (var j = 0; j < splits[i].images.length && j < 200; j++) {
+                        var f = files[LY26.labelPath(splits[i].images[j])];
+                        if (!f) continue;
+                        var counts = (await f.text()).split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean)
+                            .map(function (l) { return l.split(/\s+/).length; });
+                        if (!counts.length) continue;
+                        if (counts.every(function (n) { return n === 5; })) return 'det';
+                        if (counts.every(function (n) { return n === 9; })) return 'obb';
+                        return 'seg';
+                    }
+                }
+                return 'det';
+            }
+
+            function renderDataset(task) {
+                var c = DS.conf;
+                var names = c.names.length > 8 ? c.names.slice(0, 8).join(', ') + ', …' : c.names.join(', ');
+                var missing = [];
+                DS.splits.forEach(function (s) { s.missing.forEach(function (m) { missing.push(s.split + ': ' + m); }); });
+                var html = '<div class="card-body"><p class="text-sm mb-4"><code>' + esc(DS.yaml) + '</code> · ' +
+                    esc(plural(c.names.length, 'class', 'classes')) + ': ' + esc(names) +
+                    (c.kpt_shape ? ' · ' + c.kpt_shape[0] + ' keypoints' + (c.kpt_shape[1] === 3 ? ' with visibility' : '') : '') +
+                    '</p><div class="control-grid"><div>' +
+                    '<label class="form-control-label" for="ds-task">Task <i class="fas fa-question-circle text-light ml-1" ' +
+                    'data-toggle="tooltip" title="How to read the label files. Detection uploads the boxes only; the others ' +
+                    'also keep the polygons, keypoints or rotated boxes in the sample\'s ly26_v1 metadata, for the block."></i></label>' +
+                    '<select class="form-control form-control-sm" id="ds-task">' + DS_TASKS.map(function (t) {
+                        var off = t[0] === 'pose' && !c.kpt_shape;
+                        return '<option value="' + t[0] + '"' + (t[0] === task ? ' selected' : '') + (off ? ' disabled' : '') + '>' +
+                            esc(t[1]) + (off ? ' (needs kpt_shape in data.yaml)' : '') + '</option>';
+                    }).join('') + '</select></div>' +
+                    '<div><label class="form-control-label" for="ds-limit">Images per split ' +
+                    '<i class="fas fa-question-circle text-light ml-1" data-toggle="tooltip" title="Uploads at most this many ' +
+                    'images of each split, for a quick try. 0 uploads them all."></i></label>' +
+                    '<input class="form-control form-control-sm" id="ds-limit" type="number" min="0" step="1" value="0">' +
+                    '<div class="invalid-feedback">Enter a whole number, 0 or more (0: all)</div></div>' +
+                    '<div class="custom-control custom-checkbox mt-4"><input class="custom-control-input" id="ds-dup" type="checkbox" checked>' +
+                    '<label class="custom-control-label" for="ds-dup">Skip images already in the project ' +
+                    '<i class="fas fa-question-circle text-light ml-1" data-toggle="tooltip" title="Studio refuses an image it ' +
+                    'already has, so uploading the folder again doesn\'t add it twice."></i></label></div>' +
+                    '</div></div>';
+                html += '<div class="table-responsive"><table class="table align-items-center table-flush mb-0"><thead class="thead-light">' +
+                    '<tr><th>Split</th><th>Goes to</th><th class="text-right">Images</th><th class="text-right">With a label file</th></tr>' +
+                    '</thead><tbody>' + DS.splits.map(function (s) {
+                        return '<tr><td class="font-weight-bold">' + esc(SPLIT_NAMES[s.split]) + '</td><td>' + esc(SET_NAMES[s.category]) +
+                            ' set</td><td class="text-right">' + s.images.length + '</td><td class="text-right">' +
+                            (s.labelled < s.images.length ? '<span class="text-warning">' + s.labelled + '</span>' : s.labelled) + '</td></tr>';
+                    }).join('') + '</tbody></table></div>';
+                html += '<div class="card-body pt-3" id="ds-progress">' +
+                    (missing.length ? alertHtml('warning', 'Not in this folder, so left out: ' + missing.slice(0, 5).join(', ') +
+                        (missing.length > 5 ? ' and ' + (missing.length - 5) + ' more' : '') + '.') : '') +
+                    '<p class="text-sm text-muted mb-0">Images without a label file are uploaded without boxes. ' +
+                    (c.kpt_shape && !c.flip_idx ? 'data.yaml has no flip_idx: for 17 keypoints the block uses COCO\'s, otherwise ' +
+                        'it trains without left-right flips of the keypoints. ' : '') +
+                    'Your own copy of the folder stays on this computer: only the images and their labels are sent.</p></div>';
+                document.getElementById('ds-body').innerHTML = html;
+                document.getElementById('ds-limit').addEventListener('input', dsFooter);
+                document.getElementById('ds-task').addEventListener('change', dsFooter);
+                $('#ds-body [data-toggle="tooltip"]').tooltip();
+                dsFooter();
+                reportHeight();
+            }
+
+            function dsJobs() {
+                var limit = Number(document.getElementById('ds-limit').value);
+                var jobs = [];
+                DS.splits.forEach(function (s) {
+                    (limit ? s.images.slice(0, limit) : s.images).forEach(function (p) {
+                        jobs.push({ path: p, category: s.category });
+                    });
+                });
+                return jobs;
+            }
+
+            function dsValid() {
+                var lim = document.getElementById('ds-limit');
+                if (!DS || !lim) return false;
+                var ok = /^\d+$/.test(lim.value.trim());
+                lim.classList.toggle('is-invalid', !ok);
+                return ok && (document.getElementById('ds-task').value !== 'pose' || !!DS.conf.kpt_shape);
+            }
+
+            function dsFooter() {
+                var running = !!(DS && DS.running), valid = dsValid();
+                var upload = document.getElementById('ds-upload'), stop = document.getElementById('ds-stop');
+                upload.disabled = running || !valid;
+                upload.innerHTML = running ? '<i class="fas fa-spinner spin-animation mr-1"></i> Uploading…' : 'Upload';
+                stop.style.display = running ? '' : 'none';
+                if (!running) stop.disabled = false;
+                document.getElementById('ds-choose').disabled = running;
+                document.querySelectorAll('#ds-body select, #ds-body input').forEach(function (el) { el.disabled = running; });
+                var n = DS && valid ? dsJobs().length : 0;
+                document.getElementById('ds-note').textContent = running ? '' : n ? plural(n, 'image', 'images') + ' to upload.' : '';
+            }
+
+            async function uploadDataset() {
+                var task = document.getElementById('ds-task').value;
+                var skipDup = document.getElementById('ds-dup').checked;
+                var kpt = task === 'pose' ? DS.conf.kpt_shape : null, flip = task === 'pose' ? DS.conf.flip_idx : null;
+                var jobs = dsJobs();
+                var R = DS.result = { task: task, total: jobs.length, done: 0, failures: [], stopped: false,
+                    counts: { uploaded: 0, skipped: 0, boxes: 0, objects: 0, no_labels: 0, failed: 0 } };
+                DS.running = true;
+                DS.stop = false;
+                dsFooter();
+                renderUpload();
+                var next = 0;
+                async function worker() {
+                    while (!DS.stop && next < jobs.length) {
+                        var j = jobs[next++];
+                        try {
+                            var r = await uploadOne(j, task, kpt, flip, skipDup);
+                            if (r.skipped) {
+                                R.counts.skipped++;
+                            } else {
+                                R.counts.uploaded++;
+                                R.counts.boxes += r.boxes;
+                                R.counts.objects += r.objects;
+                                if (r.noLabels) R.counts.no_labels++;
+                            }
+                        } catch (ex) {
+                            R.counts.failed++;
+                            var msg = typeof ex === 'string' ? ex : (ex && ex.message) || String(ex);
+                            if (R.failures.length < 20) R.failures.push(j.path + ': ' + errorText(ex));
+                            if (/HTTP 40[13]/.test(msg)) DS.stop = true;  // the key won't work for the rest either
+                        }
+                        R.done++;
+                        renderUpload();
+                    }
+                }
+                var workers = [];
+                for (var w = 0; w < UPLOAD_WORKERS; w++) workers.push(worker());
+                await Promise.all(workers);
+                R.stopped = R.done < R.total;
+                DS.running = false;
+                renderUpload();
+                dsFooter();
+                loadViewer();
+            }
+
+            /* One image: boxes through ingestion, then the shapes into the ly26_v1 metadata. */
+            async function uploadOne(j, task, kpt, flip, skipDup) {
+                var file = DS.files[j.path], name = LY26.basename(j.path);
+                var bmp = await createImageBitmap(file);
+                var w = bmp.width, h = bmp.height;
+                bmp.close();
+                var lf = DS.files[LY26.labelPath(j.path)];
+                var text = lf ? await lf.text() : '';
+                var parsed = LY26.parseLabels(task, text, w, h, DS.conf.names, kpt);
+                var doc = task === 'det' ? null : LY26.makeDoc(w, h, parsed.objs, kpt, flip);
+                var noLabels = !text.trim();
+
+                var form = new FormData();
+                form.append('data', file, name);
+                form.append('data', new Blob([LY26.boundingBoxesFile(name, parsed.boxes)], { type: 'application/json' }),
+                    'bounding_boxes.labels');
+                var headers = { 'x-api-key': S.apiKey, 'x-add-date-id': '1' };
+                if (skipDup) headers['x-disallow-duplicates'] = '1';
+                var res = await fetch(S.ingestionHost + '/api/' + j.category + '/files', { method: 'POST', headers: headers, body: form });
+                var raw = await res.text(), json = null;
+                try { json = JSON.parse(raw); } catch (ex) { /* a plain-text error */ }
+                var f = (json && json.files && json.files[0]) || {};
+                var error = !res.ok ? 'HTTP ' + res.status + ': ' + ((json && json.error) || raw.slice(0, 200))
+                    : json && json.success === false ? json.error || 'ingestion failed'
+                        : f.success === false ? f.error || 'ingestion failed' : null;
+                if (error) {
+                    if (skipDup && /duplicate|already exist/i.test(error)) return { skipped: true, noLabels: noLabels };
+                    throw new Error(error);
+                }
+                if (typeof f.sampleId !== 'number') throw new Error('ingestion returned no sample ID');
+                if (doc) {
+                    for (var attempt = 0; ; attempt++) {  // a new sample can take a moment to become editable
+                        try {
+                            await S.api.rawData.setSampleMetadata(S.projectId, f.sampleId, { metadata: { ly26_v1: doc } });
+                            break;
+                        } catch (ex) {
+                            if (attempt === 2) {
+                                throw new Error('uploaded as sample ' + f.sampleId + ', but saving its shapes failed: ' + errorText(ex));
+                            }
+                            await sleep(1000 * (1 + attempt));
+                        }
+                    }
+                }
+                return { boxes: parsed.boxes.length, objects: parsed.objs.length, noLabels: noLabels };
+            }
+
+            function renderUpload() {
+                var R = DS.result, c = R.counts, el = document.getElementById('ds-progress');
+                var label = DS.running ? 'Uploading' : R.stopped ? 'Stopped' : 'Upload finished';
+                var html = progressHtml(label, R.total ? R.done / R.total : 1, R.done + ' of ' + R.total + ' images: ' +
+                    c.uploaded + ' uploaded' + (c.skipped ? ', ' + c.skipped + ' already in the project' : '') +
+                    (c.failed ? ', ' + c.failed + ' failed' : '') + '.',
+                    c.failed ? '#fb6340' : DS.running ? '#5e72e4' : '#2dce89');
+                if (!DS.running) {
+                    var shapes = { det: null, seg: 'Polygons', pose: 'Keypoint sets', obb: 'Rotated boxes' }[R.task];
+                    html += '<div class="ei-metric-grid mt-4">' +
+                        metric('#2dce89', 'upload', 'Uploaded', String(c.uploaded),
+                            c.skipped ? plural(c.skipped, 'duplicate', 'duplicates') + ' skipped' : '') +
+                        metric('#11cdef', 'vector-square', 'Boxes', String(c.boxes),
+                            c.no_labels ? plural(c.no_labels, 'image', 'images') + ' without labels' : '') +
+                        (shapes ? metric('#11cdef', R.task === 'pose' ? 'child' : 'draw-polygon', shapes, String(c.objects), 'in the ly26_v1 metadata') : '') +
+                        metric(c.failed ? '#f5365c' : '#8898aa', 'exclamation-triangle', 'Failed', String(c.failed), '') +
+                        '</div>';
+                }
+                if (R.failures.length) {
+                    html += '<div class="alert alert-danger text-sm mt-4 mb-0"><strong>' +
+                        (c.failed > R.failures.length ? 'The first ' + R.failures.length + ' of ' + c.failed + ' failures' : 'Failures') +
+                        '</strong><ul class="mb-0 mt-2 pl-3">' + R.failures.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join('') +
+                        '</ul></div>';
+                }
+                if (!DS.running && c.uploaded) {
+                    var t = { det: 'Detection', seg: 'Segmentation', pose: 'Pose', obb: 'Oriented boxes' }[R.task];
+                    var steps = R.task === 'det' ? ['On the Model tab, choose Detection and train.'] : [
+                        'Studio passes only the boxes to a learning block. In the <code>block</code> folder, export the ' +
+                        'shapes with a project API key: <code>EI_PROJECT_API_KEY=ei_… python3 scripts/export_labels.py</code>',
+                        'Push the block again, with the labels: <code>./scripts/push.sh od</code>',
+                        'On the Model tab, choose ' + t + ' and train.'];
+                    if (R.task === 'pose') steps.push('Then test the model on the Test tab: the val split went to the test set.');
+                    html += '<div class="ei-suggested mt-4"><h4 class="mb-3"><i class="fas fa-exclamation-circle mr-2" ' +
+                        'style="color:#fb6340"></i>Next: build the labels into the block</h4><ul class="ei-suggested-list">' +
+                        steps.map(function (s) { return '<li>' + s + '</li>'; }).join('') + '</ul></div>';
+                }
+                el.innerHTML = html;
+                reportHeight();
+            }
+
+            // ---- dataset: samples --------------------------------------------------------
+
+            var VW = { loaded: false, token: 0, page: 0, per: 24, items: [], counts: null };
+            var SHAPE_NAMES = { pose: ['pose', 'poses'], poly: ['polygon', 'polygons'], obb: ['rotated box', 'rotated boxes'],
+                circle: ['circle', 'circles'] };
+
+            function viewerShapes(it, bmp) {
+                if (it.doc) {
+                    var fx = bmp.width / it.doc.img[0], fy = bmp.height / it.doc.img[1];
+                    return it.doc.objs.map(function (o) {
+                        var c = colorOf(o.l);
+                        if (o.t === 'pose') {
+                            return { color: c, label: o.l, box: [o.box[0] * fx, o.box[1] * fy, o.box[2] * fx, o.box[3] * fy],
+                                kpts: o.kpts.map(function (k) { return [k[0] * fx, k[1] * fy, k[2]]; }) };
+                        }
+                        return { color: c, label: o.l, pts: o.pts.map(function (p) { return [p[0] * fx, p[1] * fy]; }) };
+                    });
+                }
+                var d = it.sample.imageDimensions || {};
+                var gx = d.width ? bmp.width / d.width : 1, gy = d.height ? bmp.height / d.height : 1;
+                return (it.sample.boundingBoxes || []).map(function (b) {
+                    return { color: colorOf(b.label), dashed: true, label: b.label,
+                        box: [b.x * gx, b.y * gy, (b.x + b.width) * gx, (b.y + b.height) * gy] };
+                });
+            }
+
+            function describeItem(it) {
+                if (it.err) return '<span class="text-danger">ly26_v1 unreadable</span>';
+                var boxes = (it.sample.boundingBoxes || []).length;
+                if (!it.doc) return esc(boxes ? plural(boxes, 'box', 'boxes') + ', no shapes' : 'no labels');
+                var n = {};
+                it.doc.objs.forEach(function (o) { n[o.t] = (n[o.t] || 0) + 1; });
+                return esc(Object.keys(n).map(function (t) {
+                    return plural(n[t], (SHAPE_NAMES[t] || [t, t])[0], (SHAPE_NAMES[t] || [t, t])[1]);
+                }).join(', ') || 'no shapes');
+            }
+
+            async function loadViewer(page) {
+                VW.loaded = true;
+                var token = ++VW.token;
+                var category = document.getElementById('vw-category').value;
+                var shapesOnly = document.getElementById('vw-filter').value === 'shapes';
+                var grid = document.getElementById('vw-grid'), stats = document.getElementById('vw-stats');
+                var footer = document.getElementById('vw-footer');
+                VW.items.forEach(function (it) { if (it.bmp) it.bmp.close(); });
+                VW.items = [];
+                VW.page = page || 0;
+                document.getElementById('vw-detail').style.display = 'none';
+                grid.innerHTML = spinner('Loading...', true);
+                reportHeight();
+                try {
+                    var counts = await Promise.all([
+                        S.api.rawData.countSamples(S.projectId, { category: category }),
+                        S.api.rawData.countSamples(S.projectId, { category: category, metadata: METADATA_FILTER }),
+                    ]);
+                    if (token !== VW.token) return;
+                    var all = counts[0].count, withShapes = counts[1].count;
+                    stats.innerHTML = '<div class="ei-metric-grid">' +
+                        metric('#11cdef', 'images', 'Samples', String(all), SET_NAMES[category] + ' set') +
+                        metric('#2dce89', 'draw-polygon', 'With shapes', String(withShapes),
+                            all ? pct(withShapes / all) + ' have a ly26_v1 document' : '') +
+                        metric(all - withShapes ? '#fb6340' : '#8898aa', 'vector-square', 'Boxes only', String(all - withShapes),
+                            all - withShapes ? 'train as boxes for pose and OBB' : '') + '</div>';
+                    var total = shapesOnly ? withShapes : all;
+                    var pages = Math.ceil(total / VW.per);
+                    var q = { category: category, limit: VW.per, offset: VW.page * VW.per };
+                    if (shapesOnly) q.metadata = METADATA_FILTER;
+                    var samples = total ? (await S.api.rawData.listSamples(S.projectId, q)).samples || [] : [];
+                    if (token !== VW.token) return;
+                    if (!samples.length) {
+                        grid.innerHTML = emptyHtml(shapesOnly ? 'Empty state. No sample in this set has keypoints, polygons ' +
+                            'or rotated boxes yet: upload a YOLO dataset above, or show all samples.' : 'Empty state.', true);
+                        renderPager(footer, 0, 0);
+                        reportHeight();
+                        return;
+                    }
+                    VW.items = samples.map(function (s) {
+                        var it = { sample: s, doc: null, err: null, bmp: null };
+                        var raw = s.metadata && s.metadata.ly26_v1;
+                        if (raw) {
+                            try { it.doc = LY26.parseDoc(raw); } catch (ex) { it.err = ex.message; }
+                        }
+                        return it;
+                    });
+                    grid.innerHTML = '<div class="ly-grid">' + VW.items.map(function (it, i) {
+                        return '<div class="ly-tile" data-i="' + i + '"><canvas width="320" height="240"></canvas>' +
+                            '<div class="ly-tile-caption"><span class="ly-name" title="' + esc(it.sample.filename) + '">' +
+                            esc(it.sample.filename) + '</span><span class="ly-sub">' + describeItem(it) + '</span></div></div>';
+                    }).join('') + '</div>';
+                    grid.querySelectorAll('.ly-tile').forEach(function (el) {
+                        el.addEventListener('click', function () { showSample(Number(el.dataset.i)); });
+                    });
+                    renderPager(footer, VW.page, pages, function (p) { loadViewer(p); });
+                    reportHeight();
+                    var next = 0;
+                    async function worker() {
+                        while (next < VW.items.length && token === VW.token) {
+                            var i = next++, it = VW.items[i];
+                            try {
+                                var buf = await S.api.rawData.getSampleAsImage(S.projectId, it.sample.id, {});
+                                var bmp = await createImageBitmap(new Blob([buf]));
+                                if (token !== VW.token) { bmp.close(); return; }
+                                it.bmp = bmp;
+                                paint(grid.querySelector('[data-i="' + i + '"] canvas'), bmp, viewerShapes(it, bmp), 360, false);
+                            } catch (ex) {
+                                var sub = grid.querySelector('[data-i="' + i + '"] .ly-sub');
+                                if (sub) sub.innerHTML = '<span class="text-danger">' + esc(errorText(ex)) + '</span>';
+                            }
+                        }
+                    }
+                    await Promise.all([worker(), worker(), worker(), worker()]);
+                    reportHeight();
+                } catch (ex) {
+                    if (token !== VW.token) return;
+                    grid.innerHTML = alertHtml('danger', errorText(ex)).replace('text-sm', 'text-sm mb-0');
+                    renderPager(footer, 0, 0);
+                    reportHeight();
+                }
+            }
+
+            function showSample(i) {
+                var it = VW.items[i], el = document.getElementById('vw-detail');
+                if (!it || !it.bmp) return;
+                document.querySelectorAll('#vw-grid .ly-tile').forEach(function (t) {
+                    t.classList.toggle('active', Number(t.dataset.i) === i);
+                });
+                var rows = '';
+                if (it.doc) {
+                    rows = it.doc.objs.map(function (o) {
+                        var what = o.t === 'pose' ? o.kpts.filter(function (k) { return k[2] > 0; }).length + ' / ' + o.kpts.length + ' keypoints'
+                            : o.t === 'circle' ? 'circle' : o.pts.length + ' points';
+                        return '<tr><td><span class="ly-legend" style="background:' + colorOf(o.l) + '"></span>' + esc(o.l) +
+                            '</td><td class="text-right">' + esc(what) + '</td></tr>';
+                    }).join('');
+                }
+                el.innerHTML = '<div class="ly-big"><div><canvas></canvas></div><div>' +
+                    '<div class="d-flex justify-content-between align-items-start"><h4 class="mb-1 text-break">' + esc(it.sample.filename) +
+                    '</h4><a href="#" class="text-gray ml-2" id="vw-close" title="Close"><i class="fas fa-times"></i></a></div>' +
+                    '<p class="text-sm text-muted mb-3">Sample ' + it.sample.id + ' · ' + it.bmp.width + '×' + it.bmp.height + ' · ' +
+                    describeItem(it) + '</p>' +
+                    (it.err ? alertHtml('danger', 'The ly26_v1 metadata can\'t be read: ' + it.err) : '') +
+                    (rows ? '<table class="table table-sm table-flush mb-3"><thead class="thead-light"><tr><th>Label</th>' +
+                        '<th class="text-right">Shape</th></tr></thead><tbody>' + rows + '</tbody></table>' : '') +
+                    '<p class="text-xs text-muted mb-0">' + (it.doc ? 'The shapes come from the ly26_v1 metadata. Filled keypoints ' +
+                        'are visible, hollow ones labelled but occluded.' : 'Dashed: the Studio boxes. This sample has no ' +
+                        'ly26_v1 document, so pose and OBB train it as boxes only.') + '</p></div></div>';
+                paint(el.querySelector('canvas'), it.bmp, viewerShapes(it, it.bmp), 1000, true);
+                el.style.display = '';
+                document.getElementById('vw-close').addEventListener('click', function (ev) {
+                    ev.preventDefault();
+                    el.style.display = 'none';
+                    document.querySelectorAll('#vw-grid .ly-tile.active').forEach(function (t) { t.classList.remove('active'); });
+                    reportHeight();
+                });
+                reportHeight();
+                el.scrollIntoView({ block: 'nearest' });
+            }
+
+            // ---- test --------------------------------------------------------------------
+
+            var T = { running: false, stop: false, info: null, session: null, sessionKey: null, items: null, itemsKey: null,
+                page: 0, per: 12, token: 0, tryResult: null };
+            var RESIZE_NAMES = { squash: 'Squash', 'fit-short': 'Fit shortest axis', 'fit-long': 'Fit longest axis', crop: 'Crop' };
+            var TEST_MAX = 1000;
+
+            function initTest() {
+                document.getElementById('test-run').addEventListener('click', function () {
+                    if (!T.running && testValid()) runTest();
+                });
+                document.getElementById('test-stop').addEventListener('click', function () {
+                    if (T.running) { T.stop = true; this.disabled = true; }
+                });
+                var input = document.getElementById('try-input');
+                document.getElementById('try-choose').addEventListener('click', function () { input.click(); });
+                input.addEventListener('change', function () {
+                    if (input.files && input.files[0]) tryImage(input.files[0]);
+                    input.value = '';
+                });
+            }
+
+            async function loadTest() {
+                var body = document.getElementById('test-body');
+                document.getElementById('test-footer').style.display = 'none';
+                body.innerHTML = spinner();
+                reportHeight();
+                try {
+                    var files = (await S.api.learn.listLearnBlockCustomDataFiles(S.projectId, S.learnId)).files || [];
+                    var find = function (p) { return files.find(function (f) { return f.path === p; }); };
+                    var m = find('manifest.json') ? await readJson('manifest.json') : null;
+                    var why = !m ? 'Empty state. Choose the Pose task on the Model tab and train: the pose model can then be tested here.'
+                        : m.block !== 'libreyolo26' || m.version !== 1 ? 'The custom data has a manifest this extension doesn\'t know. Update the extension.'
+                            : m.task !== 'pose' ? 'The last run trained a ' + esc(((TASKS[m.task_param] || {}).label || m.task).toLowerCase()) +
+                                ' model. Testing in the browser is for pose models: choose Pose on the Model tab and train.'
+                                : !find('model_full_pose.onnx') ? 'This run left no <code>model_full_pose.onnx</code> in the custom data. Train the block again.'
+                                    : null;
+                    if (why) {
+                        T.info = null;
+                        body.innerHTML = emptyHtml(why);
+                        document.getElementById('eval-card').style.display = 'none';
+                        document.getElementById('try-card').style.display = 'none';
+                        reportHeight();
+                        return;
+                    }
+                    var imp = await S.api.impulse.getImpulse(S.projectId, S.impulseId ? { impulseId: S.impulseId } : {});
+                    var input = ((imp.impulse || {}).inputBlocks || [])[0] || {};
+                    var count = (await S.api.rawData.countSamples(S.projectId, { category: 'testing', metadata: METADATA_FILTER })).count;
+                    var file = find('model_full_pose.onnx');
+                    T.info = { manifest: m, file: file, resizeMode: input.resizeMode || 'squash', cropAnchor: input.cropAnchor,
+                        count: count, key: S.learnId + ':' + file.size + ':' + m.seconds + ':' + m.epochs.completed };
+                    if (T.itemsKey !== T.info.key) {
+                        T.items = null;
+                        document.getElementById('eval-card').style.display = 'none';
+                    }
+                    if (T.tryResult && T.tryResult.key !== T.info.key) {
+                        T.tryResult.bmp.close();
+                        T.tryResult = null;
+                        document.getElementById('try-body').innerHTML = emptyHtml('Empty state. Choose an image: it is ' +
+                            'resized the way the impulse does, and shows the detections above the confidence threshold.');
+                    }
+                    renderTestInfo();
+                } catch (ex) {
+                    body.innerHTML = '<div class="card-body">' + alertHtml('danger', errorText(ex)).replace('text-sm', 'text-sm mb-0') + '</div>';
+                    reportHeight();
+                }
+            }
+
+            function renderTestInfo() {
+                var I = T.info, m = I.manifest;
+                var best = (m.metrics || {}).best_metric_name;
+                var body = '<div class="card-body"><div class="ei-metric-grid">' +
+                    metric('#11cdef', 'child', 'Model', 'Pose · ' + m.model_size, m.weights_description) +
+                    metric('#5e72e4', 'expand', 'Input', m.input.width + '×' + m.input.height, RESIZE_NAMES[I.resizeMode] || I.resizeMode) +
+                    metric(I.count ? '#2dce89' : '#fb6340', 'images', 'Test samples', String(I.count), 'with keypoints (ly26_v1)') +
+                    (/keypoints/.test(best || '') ? metric('#2dce89', 'chart-line', 'mAP50-95 (keypoints)', fmt(m.metrics.best_metric) || '-',
+                        'validation, in the training log') : '') +
+                    '</div></div><div class="card-body border-top">' +
+                    (I.count ? '' : alertHtml('warning', 'No test sample has keypoints yet. Upload a YOLO pose dataset on the Dataset ' +
+                        'tab: its val split goes to the test set.')) +
+                    '<div class="control-grid"><div><label class="form-control-label" for="t-max">Images to test (1-' + TEST_MAX + ') ' +
+                    '<i class="fas fa-question-circle text-light ml-1" data-toggle="tooltip" title="The first test samples with keypoints. ' +
+                    'Each one is downloaded after the impulse\'s resize and run in this browser."></i></label>' +
+                    '<input class="form-control form-control-sm" id="t-max" type="number" min="1" max="' + TEST_MAX + '" step="1" value="' +
+                    Math.max(1, Math.min(I.count, 200)) + '"><div class="invalid-feedback">Enter a whole number from 1 to ' + TEST_MAX + '</div></div>' +
+                    '<div><label class="form-control-label" for="t-conf">Confidence threshold (0.01-0.99) ' +
+                    '<i class="fas fa-question-circle text-light ml-1" data-toggle="tooltip" title="Precision, recall and the drawn ' +
+                    'detections use the detections above this score; change it without testing again. The mAP uses every detection ' +
+                    'above 0.001, as the training log does."></i></label>' +
+                    '<input class="form-control form-control-sm" id="t-conf" type="number" min="0.01" max="0.99" step="0.05" value="' +
+                    (T.conf || 0.25) + '"><div class="invalid-feedback">Enter a number from 0.01 to 0.99</div></div></div>' +
+                    '<div id="test-progress" class="mt-4"' + (T.lastProgress ? '' : ' style="display:none"') + '>' + (T.lastProgress || '') + '</div></div>';
+                document.getElementById('test-body').innerHTML = body;
+                document.getElementById('test-footer').style.display = '';
+                document.getElementById('try-card').style.display = '';
+                document.getElementById('t-max').addEventListener('input', testFooter);
+                document.getElementById('t-conf').addEventListener('input', function () {
+                    testFooter();
+                    var c = confValue();
+                    if (c === null) return;
+                    T.conf = c;
+                    if (T.items) renderEval();
+                    if (T.tryResult) renderTry();
+                });
+                $('#test-body [data-toggle="tooltip"]').tooltip();
+                testFooter();
+                reportHeight();
+            }
+
+            function confValue() {
+                var el = document.getElementById('t-conf');
+                var v = el ? Number(el.value) : T.conf || 0.25;
+                var ok = el ? el.value.trim() !== '' && v >= 0.01 && v <= 0.99 : true;
+                if (el) el.classList.toggle('is-invalid', !ok);
+                return ok ? v : null;
+            }
+
+            function testValid() {
+                var el = document.getElementById('t-max');
+                if (!el || !T.info) return false;
+                var v = el.value.trim(), ok = /^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= TEST_MAX;
+                el.classList.toggle('is-invalid', !ok);
+                return ok && confValue() !== null && T.info.count > 0;
+            }
+
+            function testFooter() {
+                var run = document.getElementById('test-run'), stop = document.getElementById('test-stop');
+                run.disabled = T.running || !testValid();
+                run.innerHTML = T.running ? '<i class="fas fa-spinner spin-animation mr-1"></i> Testing…' : 'Test model';
+                stop.style.display = T.running ? '' : 'none';
+                if (!T.running) stop.disabled = false;
+                var max = document.getElementById('t-max');
+                if (max) max.disabled = T.running;
+                document.getElementById('try-choose').disabled = T.running;
+                document.getElementById('test-note').textContent = T.running ? '' :
+                    'Runs model_full_pose.onnx (float32) from the custom data in this browser.';
+            }
+
+            function setTestProgress(html) {
+                var el = document.getElementById('test-progress');
+                T.lastProgress = html;
+                if (!el) return;
+                el.innerHTML = html;
+                el.style.display = '';
+                reportHeight();
+            }
+
+            async function fetchCustomData(path, size, onProgress) {
+                var url = S.studioHost + '/v1/api/' + S.projectId + '/learn-data/' + S.learnId +
+                    '/custom-data/read?path=' + encodeURIComponent(path);
+                var res = await fetch(url, { headers: { 'x-api-key': S.apiKey } });
+                if (!res.ok) throw new Error('Could not download ' + path + ': HTTP ' + res.status);
+                var total = Number(res.headers.get('content-length')) || size || 0;
+                if (!res.body || !res.body.getReader) return new Uint8Array(await res.arrayBuffer());
+                var reader = res.body.getReader(), chunks = [], got = 0;
+                for (;;) {
+                    var r = await reader.read();
+                    if (r.done) break;
+                    chunks.push(r.value);
+                    got += r.value.length;
+                    onProgress(got, total);
+                }
+                var out = new Uint8Array(got), o = 0;
+                chunks.forEach(function (c) { out.set(c, o); o += c.length; });
+                return out;
+            }
+
+            async function getSession(onProgress) {
+                if (T.session && T.sessionKey === T.info.key) return T.session;
+                ort.env.wasm.wasmPaths = new URL('/public/assets/ort/', location.href).href;
+                ort.env.wasm.numThreads = 1;
+                var data = await fetchCustomData(T.info.file.path, T.info.file.size, onProgress);
+                if (T.session) {
+                    try { await T.session.release(); } catch (ex) { /* already gone */ }
+                }
+                T.session = null;
+                var session = await ort.InferenceSession.create(data, { executionProviders: ['wasm'] });
+                if (session.outputNames.indexOf('keypoints') === -1 || session.outputNames.indexOf('boxes') === -1) {
+                    throw new Error('model_full_pose.onnx has no boxes and keypoints outputs.');
+                }
+                T.session = session;
+                T.sessionKey = T.info.key;
+                return session;
+            }
+
+            function downloadProgress(got, total) {
+                return progressHtml('Downloading the model', total ? got / total : 0,
+                    bytes(got) + (total ? ' of ' + bytes(total) : '') + ', model_full_pose.onnx. Only the first test downloads it.');
+            }
+
+            /* The model's outputs for one canvas of input size, at libreyolo's val confidence. */
+            async function infer(session, ctx, w, h) {
+                var feeds = {};
+                feeds[session.inputNames[0]] = new ort.Tensor('float32', LY26.toChw(ctx.getImageData(0, 0, w, h)), [1, 3, h, w]);
+                var t0 = performance.now();
+                var out = await session.run(feeds);
+                var ms = performance.now() - t0;
+                var dt = LY26.postprocess(LY26.fromOrt(out), { conf: LY26.VAL_CONF, width: w, height: h, task: 'pose',
+                    size: T.info.manifest.model_size });
+                Object.keys(out).forEach(function (k) { if (out[k].dispose) out[k].dispose(); });
+                return { dt: dt, ms: ms };
+            }
+
+            function numKeypoints() {
+                var m = T.info.manifest;
+                return (m.kpt_shape && m.kpt_shape[0]) || 17;
+            }
+
+            /* Sample (document) pixels -> input pixels, through the impulse's resize. */
+            function gtTransform(s, doc, w, h) {
+                var d = s.imageDimensions || {};
+                var Ws = d.width || doc.img[0], Hs = d.height || doc.img[1];
+                var t = LY26.resizeTransform(T.info.resizeMode, Ws, Hs, w, h, T.info.cropAnchor);
+                t.sx *= Ws / doc.img[0];
+                t.sy *= Hs / doc.img[1];
+                return t;
+            }
+
+            async function runTest() {
+                var max = Number(document.getElementById('t-max').value);
+                var m = T.info.manifest, w = m.input.width, h = m.input.height, K = numKeypoints();
+                T.running = true;
+                T.stop = false;
+                testFooter();
+                try {
+                    var session = await getSession(function (got, total) { setTestProgress(downloadProgress(got, total)); });
+                    setTestProgress(progressHtml('Testing', 0, 'Listing the test samples…'));
+                    var samples = [];
+                    for (var off = 0; samples.length < max; off += 100) {
+                        var page = (await S.api.rawData.listSamples(S.projectId, { category: 'testing', metadata: METADATA_FILTER,
+                            limit: 100, offset: off })).samples || [];
+                        page.forEach(function (s) { if (!s.isDisabled && samples.length < max) samples.push(s); });
+                        if (page.length < 100) break;
+                    }
+                    if (!samples.length) throw new Error('No enabled test sample has keypoints (ly26_v1).');
+                    var canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    var ctx = canvas.getContext('2d', { willReadFrequently: true });
+                    var query = S.impulseId ? { afterInputBlock: true, impulseId: S.impulseId } : { afterInputBlock: true };
+                    var items = [], skipped = [], ms = 0;
+                    for (var i = 0; i < samples.length && !T.stop; i++) {
+                        var s = samples[i];
+                        setTestProgress(progressHtml('Testing', i / samples.length, i + ' of ' + samples.length + ' images' +
+                            (items.length ? ', ' + (ms / items.length).toFixed(0) + ' ms each' : '') + '.'));
+                        var doc;
+                        try { doc = LY26.parseDoc(s.metadata.ly26_v1); } catch (ex) { skipped.push(s.filename); continue; }
+                        var buf = await S.api.rawData.getSampleAsImage(S.projectId, s.id, query);
+                        var bmp = await createImageBitmap(new Blob([buf]));
+                        ctx.drawImage(bmp, 0, 0, w, h);
+                        bmp.close();
+                        var r = await infer(session, ctx, w, h);
+                        ms += r.ms;
+                        var gt = LY26.groundTruth(doc, gtTransform(s, doc, w, h), w, h, m.classes);
+                        gt.forEach(function (g) {  // the block keeps the model's keypoint count too
+                            g.kpts = g.kpts.slice(0, K);
+                            while (g.kpts.length < K) g.kpts.push([0, 0, 0]);
+                        });
+                        items.push({ id: s.id, filename: s.filename, buf: buf, gt: gt, dt: r.dt });
+                    }
+                    if (!items.length) throw new Error('None of the test samples could be read.');
+                    var sigmas = LY26.oksSigmas(K);
+                    var imgs = items.map(function (it) { return { gt: it.gt, dt: it.dt }; });
+                    T.items = items;
+                    T.itemsKey = T.info.key;
+                    T.eval = { kpt: LY26.cocoEval(imgs, 'keypoints', { sigmas: sigmas }), box: LY26.cocoEval(imgs, 'bbox'),
+                        sigmas: sigmas, ms: ms / items.length, skipped: skipped, stopped: items.length + skipped.length < samples.length };
+                    T.page = 0;
+                    setTestProgress(progressHtml(T.eval.stopped ? 'Stopped' : 'Finished', T.eval.stopped ? i / samples.length : 1,
+                        plural(items.length, 'image', 'images') + ' tested, ' + T.eval.ms.toFixed(0) + ' ms each (float32, WebAssembly, one thread).',
+                        '#2dce89'));
+                    renderEval();
+                } catch (ex) {
+                    setTestProgress(alertHtml('danger', errorText(ex)).replace('text-sm', 'text-sm mb-0'));
+                }
+                T.running = false;
+                testFooter();
+                reportHeight();
+            }
+
+            function predShapes(dt, map) {
+                var classes = T.info.manifest.classes || [];
+                return dt.map(function (d) {
+                    var name = classes[d.cls] !== undefined ? classes[d.cls] : String(d.cls);
+                    var a = map(d.box[0], d.box[1]), b = map(d.box[2], d.box[3]);
+                    return { color: colorOf(name), label: name + ' ' + d.score.toFixed(2), pred: true, kptMin: KPT_MIN,
+                        box: [a[0], a[1], b[0], b[1]],
+                        kpts: (d.kpts || []).map(function (k) { var p = map(k[0], k[1]); return [p[0], p[1], k[2]]; }) };
+                });
+            }
+
+            function above(dt, conf) {
+                return dt.filter(function (d) { return d.rawScore > conf && d.score > conf; });
+            }
+
+            function renderEval() {
+                var conf = confValue();
+                if (conf === null || !T.items) return;
+                var E = T.eval, k = E.kpt, b = E.box, tot = { tp: 0, fp: 0, fn: 0 };
+                T.items.forEach(function (it) {
+                    it.shown = above(it.dt, conf);
+                    var r = LY26.matchAt(it.gt, it.shown, 0, 'keypoints', E.sigmas);
+                    it.match = r;
+                    it.oks = r.quality.length ? r.quality.reduce(function (x, y) { return x + y; }, 0) / r.quality.length : null;
+                    tot.tp += r.tp;
+                    tot.fp += r.fp;
+                    tot.fn += r.fn;
+                });
+                var p = LY26.prf(tot);
+                var classes = T.info.manifest.classes || [];
+                var html = '<div class="card-body"><div class="ei-metric-grid">' +
+                    metric('#2dce89', 'child', 'mAP50-95 (keypoints)', score(k.map), 'mAP50 ' + score(k.map50) + ' · mAP75 ' + score(k.map75)) +
+                    metric('#11cdef', 'vector-square', 'mAP50-95 (box)', score(b.map), 'mAP50 ' + score(b.map50) + ' · mAP75 ' + score(b.map75)) +
+                    metric('#11cdef', 'percent', 'Precision · recall', (pct(p.precision) || '-') + ' · ' + (pct(p.recall) || '-'),
+                        'F1 ' + (pct(p.f1) || '-') + ' at confidence ' + conf) +
+                    metric('#5e72e4', 'clock', 'Inference', E.ms.toFixed(0) + ' ms', 'per image, in this browser') +
+                    '</div></div>';
+                if (classes.length > 1) {
+                    html += '<div class="table-responsive"><table class="table align-items-center table-flush mb-0"><thead class="thead-light">' +
+                        '<tr><th>Class</th><th class="text-right">mAP50-95 (keypoints)</th><th class="text-right">mAP50-95 (box)</th></tr></thead><tbody>' +
+                        classes.map(function (c, i) {
+                            var kv = k.perClass[i], bv = b.perClass[i];
+                            return '<tr><td class="font-weight-bold">' + esc(c) + '</td><td class="text-right">' +
+                                (kv >= 0 ? score(kv) : dash()) + '</td><td class="text-right">' + (bv >= 0 ? score(bv) : dash()) + '</td></tr>';
+                        }).join('') + '</tbody></table></div>';
+                }
+                html += '<div class="card-body' + (classes.length > 1 ? ' pt-3' : ' border-top') + '"><p class="text-sm text-muted mb-0">' +
+                    'On ' + plural(T.items.length, 'test image', 'test images') + ', the way the training log computes it: COCO mAP ' +
+                    '(pycocotools) at OKS 0.5 to 0.95 for the keypoints and IoU 0.5 to 0.95 for the boxes, over every detection above ' +
+                    LY26.VAL_CONF + ', with ' + (E.sigmas.length === 17 ? 'COCO\'s keypoint sigmas' : 'equal keypoint sigmas (1/' + E.sigmas.length + ')') +
+                    '. A detection counts for precision and recall when its OKS with an unmatched ground truth of its class is 0.5 or more. ' +
+                    'The ground truth is the ly26_v1 metadata, through the impulse\'s resize; the deployed int8 model gives boxes only.' +
+                    (E.skipped.length ? ' Left out, unreadable ly26_v1: ' + esc(E.skipped.slice(0, 5).join(', ')) +
+                        (E.skipped.length > 5 ? ' and ' + (E.skipped.length - 5) + ' more' : '') + '.' : '') + '</p></div>';
+                html += '<div class="card-body border-top"><div class="d-flex flex-wrap justify-content-between align-items-center mb-3">' +
+                    '<h4 class="mb-0">Images, the most mistakes first</h4><span class="text-sm text-muted">' +
+                    '<span class="ly-legend gt"></span>ground truth <span class="ly-legend pred ml-3"></span>detections above ' + conf +
+                    '</span></div><div class="ly-grid" id="ev-grid"></div></div>';
+                document.getElementById('eval-body').innerHTML = html;
+                document.getElementById('ev-summary').textContent = plural(T.items.length, 'image', 'images') +
+                    (T.eval.stopped ? ' (stopped early)' : '');
+                document.getElementById('eval-card').style.display = '';
+                T.sorted = T.items.slice().sort(function (x, y) {
+                    var ex = x.match.fp + x.match.fn, ey = y.match.fp + y.match.fn;
+                    return ey - ex || (x.oks === null ? 1 : x.oks) - (y.oks === null ? 1 : y.oks);
+                });
+                renderEvalPage(Math.min(T.page, Math.max(0, Math.ceil(T.sorted.length / T.per) - 1)));
+            }
+
+            async function renderEvalPage(page) {
+                T.page = page;
+                var token = ++T.token, grid = document.getElementById('ev-grid');
+                var items = T.sorted.slice(page * T.per, (page + 1) * T.per);
+                grid.innerHTML = items.map(function (it, i) {
+                    var r = it.match;
+                    return '<div class="ly-tile" style="cursor:default" data-i="' + i + '"><canvas width="320" height="320"></canvas>' +
+                        '<div class="ly-tile-caption"><span class="ly-name" title="' + esc(it.filename) + '">' + esc(it.filename) + '</span>' +
+                        '<span class="ly-sub">' + r.tp + ' correct · ' + (r.fp ? '<span class="text-danger">' + r.fp + ' wrong</span>' : '0 wrong') +
+                        ' · ' + (r.fn ? '<span class="text-danger">' + r.fn + ' missed</span>' : '0 missed') +
+                        (it.oks !== null ? ' · OKS ' + it.oks.toFixed(2) : '') + '</span></div></div>';
+                }).join('');
+                renderPager(document.getElementById('ev-footer'), page, Math.ceil(T.sorted.length / T.per), function (p) {
+                    renderEvalPage(p);
+                });
+                reportHeight();
+                for (var i = 0; i < items.length; i++) {
+                    var it = items[i];
+                    var bmp = await createImageBitmap(new Blob([it.buf]));
+                    if (token !== T.token) { bmp.close(); return; }
+                    // input pixels -> the image Studio returned (the input size after the impulse's resize)
+                    var fx = bmp.width / T.info.manifest.input.width, fy = bmp.height / T.info.manifest.input.height;
+                    var scale = function (x, y) { return [x * fx, y * fy]; };
+                    var gt = it.gt.map(function (g) {
+                        return { color: GT_COLOR, dashed: true, hollow: true, box: [g.box[0] * fx, g.box[1] * fy, g.box[2] * fx, g.box[3] * fy],
+                            kpts: g.kpts.map(function (k) { return [k[0] * fx, k[1] * fy, k[2]]; }) };
+                    });
+                    paint(grid.querySelector('[data-i="' + i + '"] canvas'), bmp, gt.concat(predShapes(it.shown, scale)), 360, false);
+                    bmp.close();
+                }
+            }
+
+            async function tryImage(file) {
+                var body = document.getElementById('try-body');
+                body.innerHTML = spinner('Running the model…');
+                document.getElementById('try-choose').disabled = true;
+                reportHeight();
+                try {
+                    var m = T.info.manifest, w = m.input.width, h = m.input.height;
+                    var session = await getSession(function (got, total) {
+                        body.innerHTML = '<div class="card-body">' + downloadProgress(got, total) + '</div>';
+                    });
+                    var bmp = await createImageBitmap(file);
+                    var t = LY26.resizeTransform(T.info.resizeMode, bmp.width, bmp.height, w, h, T.info.cropAnchor);
+                    var canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    var ctx = canvas.getContext('2d', { willReadFrequently: true });
+                    ctx.fillStyle = '#000';  // fit longest pads with black
+                    ctx.fillRect(0, 0, w, h);
+                    ctx.drawImage(bmp, t.ox, t.oy, bmp.width * t.sx, bmp.height * t.sy);
+                    var r = await infer(session, ctx, w, h);
+                    if (T.tryResult) T.tryResult.bmp.close();
+                    T.tryResult = { bmp: bmp, t: t, dt: r.dt, ms: r.ms, name: file.name, key: T.info.key };
+                    renderTry();
+                } catch (ex) {
+                    body.innerHTML = '<div class="card-body">' + alertHtml('danger', errorText(ex)).replace('text-sm', 'text-sm mb-0') + '</div>';
+                }
+                document.getElementById('try-choose').disabled = T.running;
+                reportHeight();
+            }
+
+            function renderTry() {
+                var R = T.tryResult, conf = confValue();
+                if (!R || conf === null) return;
+                var K = numKeypoints(), classes = T.info.manifest.classes || [];
+                var shown = above(R.dt, conf);
+                var back = function (x, y) { return [(x - R.t.ox) / R.t.sx, (y - R.t.oy) / R.t.sy]; };
+                var rows = shown.map(function (d) {
+                    var vis = (d.kpts || []).filter(function (k) { return k[2] > KPT_MIN; }).length;
+                    var name = classes[d.cls] !== undefined ? classes[d.cls] : String(d.cls);
+                    return '<tr><td><span class="ly-legend" style="background:' + colorOf(name) +
+                        '"></span>' + esc(name) + '</td><td class="text-right">' + d.score.toFixed(3) + '</td><td class="text-right">' +
+                        vis + ' / ' + K + '</td></tr>';
+                }).join('');
+                document.getElementById('try-body').innerHTML = '<div class="card-body"><div class="ly-big"><div><canvas></canvas></div><div>' +
+                    '<h4 class="mb-1 text-break">' + esc(R.name) + '</h4><p class="text-sm text-muted mb-3">' + R.bmp.width + '×' + R.bmp.height +
+                    ' · ' + esc(RESIZE_NAMES[T.info.resizeMode] || T.info.resizeMode) + ' to ' + T.info.manifest.input.width + '×' +
+                    T.info.manifest.input.height + ' · ' + R.ms.toFixed(0) + ' ms</p>' +
+                    (rows ? '<table class="table table-sm table-flush mb-3"><thead class="thead-light"><tr><th>Class</th>' +
+                        '<th class="text-right">Score</th><th class="text-right">Keypoints</th></tr></thead><tbody>' + rows + '</tbody></table>'
+                        : '<p class="text-sm text-muted">No detection above ' + conf + '.</p>') +
+                    '<p class="text-xs text-muted mb-0">Keypoints are drawn and counted above a confidence of ' + KPT_MIN + '.</p>' +
+                    '</div></div></div>';
+                paint(document.querySelector('#try-body canvas'), R.bmp, predShapes(shown, back), 1000, true);
+                reportHeight();
+            }
+
             // ---- start -------------------------------------------------------------------
 
             async function start(apiKey, hosts, params) {
@@ -832,9 +2069,14 @@
                 if (!S.learnId) {
                     throw new Error('Open this extension from a learning block in Studio, or add ?impulseId=…&learnId=… to the URL.');
                 }
+                S.impulseId = Number(params.get('impulseId')) || null;
+                S.apiKey = apiKey;  // the Dataset and Test tabs fetch ingestion and custom data themselves
+                S.studioHost = hosts.studioHost.replace(/\/+$/, '');
+                S.ingestionHost = hosts.ingestionHost.replace(/\/+$/, '');
                 S.api = new EdgeImpulseApi({ endpoint: hosts.studioHost });
                 await S.api.authenticate({ method: 'apiKey', apiKey: apiKey });
                 S.projectId = Number(params.get('projectId')) || (await S.api.projects.getCurrentApiKeyInfo()).projectId;
+                initTabs();
 
                 S.keras = await S.api.learn.getKeras(S.projectId, S.learnId);
                 S.blocks = (S.keras.transferLearningModels || []).filter(isLibreYolo);
@@ -918,8 +2160,7 @@
             } else {
                 document.getElementById('configure-name').textContent =
                     document.getElementById('extension-name').textContent;
-                document.getElementById('configure-description').textContent =
-                    document.getElementById('extension-description').textContent.replace(/\s+/g, ' ').trim();
+                document.getElementById('configure-description').textContent = CONFIGURE_DESCRIPTION;
                 document.getElementById('configure').style.display = '';
 
                 if (hostParams.studioHost) document.getElementById('studioHost-field').remove();

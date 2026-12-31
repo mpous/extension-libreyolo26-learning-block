@@ -11,6 +11,7 @@
  *   public/assets/…   Argon, Font Awesome, ei-tokens.css, the API bindings
  *   public/fonts/…    Open Sans — mobileclient.css asks for /public/fonts
  *                     absolutely
+ *   public/assets/ort, public/assets/js-yaml   onnxruntime-web and js-yaml
  *
  *   node server.js            # http://localhost:8080
  *
@@ -40,6 +41,8 @@ const CSP = `frame-ancestors 'self' ${STUDIO_ORIGIN};`;
 const TYPES = {
     '.html': 'text/html; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.wasm': 'application/wasm',
     '.css': 'text/css; charset=utf-8',
     '.json': 'application/json; charset=utf-8',
     '.svg': 'image/svg+xml',

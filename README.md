@@ -6,7 +6,9 @@ A GPU custom learning block that fine-tunes [LibreYOLO26](https://github.com/Lib
 (libreyolo 1.10.0) for **detection, segmentation, pose, OBB or classification**, at size
 **n, s or m**, from **COCO, Objects365, the task's own weights or random**. It exports to ONNX,
 then to LiteRT **float32** and **int8**. A `learn_block` Studio extension picks the task, size
-and weights, starts training, and shows what the run produced.
+and weights, starts training, and shows what the run produced. It also uploads YOLO datasets
+with their keypoints, polygons or rotated boxes, shows them, and tests pose models in the
+browser.
 
 ```
 block/       the learning block (Docker)
@@ -99,6 +101,8 @@ python3 scripts/export_labels.py                          # project -> labels/ly
   - obb trains it as an upright box.
 - **Re-export and re-push whenever the labels change.** The labels in the image are a
   snapshot.
+- The extension's **Dataset** tab does the upload step in the browser, with the same
+  `ly26_v1` documents (see below). `export_labels.py` and `push.sh` still run on your machine.
 
 ### What Studio deploys
 
@@ -141,10 +145,47 @@ with no build step.
   - the LiteRT vs ONNX table;
   - built-in label coverage and the file list;
   - a note when the results came from a different task, size or weights than the current settings.
+- **Dataset tab.**
+  - Choose the folder of a YOLO dataset (`data.yaml` with its `images/` and `labels/`
+    folders). The tab finds `data.yaml`, lists the splits and guesses the task: pose when
+    there is `kpt_shape`, otherwise from the label files.
+  - Upload does what `upload_yolo_dataset.py` does: each image with its boxes through the
+    Ingestion API, then its shapes in the `ly26_v1` metadata. train goes to the training set;
+    val and test go to the test set. You can skip images Studio already has, and cap
+    the number of images per split for a quick try.
+  - It ends with the next steps: `export_labels.py`, `./scripts/push.sh od`, then train.
+  - **Samples** shows each set with its shapes drawn from the `ly26_v1` metadata: keypoints
+    and skeletons, polygons and rotated boxes. Samples without a document show their Studio
+    boxes, dashed. Click a sample to see it large, with its objects listed.
+- **Test tab (pose).**
+  - It downloads `model_full_pose.onnx` from the custom data and runs it in the browser with
+    onnxruntime-web (WebAssembly, float32).
+  - It runs on the enabled test samples that have a `ly26_v1` document, fetched after the
+    impulse's resize. The ground truth goes through the same resize.
+  - It reports keypoint and box mAP50-95, mAP50 and mAP75. These are computed like the
+    training log: COCO mAP over every detection above 0.001, with COCO's sigmas for 17
+    keypoints. It also shows precision, recall and F1 at a confidence threshold you can
+    change without running the model again, and the time per image.
+  - Images are listed with the most mistakes first: ground truth green and dashed,
+    detections in color.
+  - **Try your own image** runs the model on a picture from your computer.
+  - The detections, the mAP and the label parsing were checked against libreyolo's
+    postprocessing, pycocotools and `upload_yolo_dataset.py`. onnxruntime-web gives the same
+    detections as onnxruntime.
+- **Limits.**
+  - Testing is for pose models. The other tasks show their results on the Model tab only.
+  - The deployed int8 `model.onnx` / LiteRT model gives boxes only, so the Test tab measures
+    the float32 full model.
+  - Ground truth comes only from `ly26_v1` documents, not from the Studio boxes.
+  - Photos with an EXIF rotation can end up with their labels turned: browsers apply the
+    rotation and Python's Pillow doesn't. Remove the rotation before uploading. YOLO datasets
+    rarely have it.
+  - Each sample's document is stored as one metadata value, so images with hundreds of
+    detailed polygons make large values.
 
 ```bash
 cd extension
-./scripts/fetch-assets.sh     # Studio CSS, fonts, Chart.js 2 and the current API bindings -> public/
+./scripts/fetch-assets.sh     # Studio CSS, fonts, Chart.js 2, onnxruntime-web, js-yaml and the API bindings -> public/
 node server.js                # http://localhost:8080, sends frame-ancestors for Studio
 ```
 
@@ -155,8 +196,12 @@ Cloudflare. Register it on the organization's **Extensions** page with:
 | --- | --- |
 | `navbarLocation` | `learn_block` |
 | `authMethod` | `api_key_via_postmessage` |
-| `requiredApiKeyRole` | `admin`, because it saves block settings and starts training |
+| `requiredApiKeyRole` | `admin`, because it saves block settings, starts training and uploads data |
 
 Inside Studio the key arrives by postMessage, checked against the parent frame and the
 validated Studio origin. Opened on its own, the page asks for a project API key and keeps it
-in memory only. In that case add `?learnId=…` to the URL.
+in memory only. In that case add `?impulseId=…&learnId=…` to the URL.
+
+`extension/ly26.js` holds the logic that doesn't touch the page: dataset parsing, the resize
+transforms, postprocessing and COCO evaluation. It runs in Node too, which is how it was
+checked against the Python references.
